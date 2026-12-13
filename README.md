@@ -12,7 +12,6 @@
 
 - **Redis 7** зберігає готові й відкладені завдання, активні захоплення, реєстр воркерів, ліз координатора та чергу помилок (DLQ).
 - **PostgreSQL 16** зберігає метадані й стан виконання. Для серії повторів одна транзакція записує план, усі запуски та події Outbox.
-- **Режим без Redis** використовує PostgreSQL для черги з `FOR UPDATE SKIP LOCKED`, реєстру воркерів і лізу координатора.
 
 ---
 
@@ -30,7 +29,6 @@
 3. [Сховище метаданих та Transactional Outbox на PostgreSQL 16](#3-сховище-метаданих-та-transactional-outbox-на-postgresql-16)
    - [Вирішення проблеми Dual-Write через Transactional Outbox Pattern](#вирішення-проблеми-dual-write-через-transactional-outbox-pattern)
    - [Канонічна архітектура «Database-per-Microservice»](#канонічна-архітектура-database-per-microservice)
-   - [Автономний Fallback-режим: PostgreSQL FOR UPDATE SKIP LOCKED](#автономний-fallback-режим-postgresql-for-update-skip-locked)
 4. [Моделі даних та сховища (Де що зберігається)](#4-моделі-даних-та-сховища-де-що-зберігається)
    - [Діаграма сутностей (Entity Relationship Diagram)](#діаграма-сутностей-entity-relationship-diagram)
    - [Опис доменних моделей коду](#опис-доменних-моделей-коду)
@@ -232,14 +230,6 @@ Redis 7
 - Координатори читають Outbox і стан виконання в PostgreSQL, публікують запуски й відновлюють захоплення через Redis.
 - Воркери не мають власного тому даних. Вони читають чергу зі спільного Redis та пишуть стан виконання в спільний PostgreSQL.
 
-### Автономний Fallback-режим: PostgreSQL FOR UPDATE SKIP LOCKED
-
-Для конфігурації лише з `POSTGRES_HOST`, `POSTGRES_JDBC_URL` або `POSTGRES_URL` адаптер `StorageFactory` обирає PostgreSQL як рушій черги. За наявності `REDIS_HOST` рушієм черги стає Redis.
-
-- `PostgresTaskQueue` захоплює готові записи в `task_instances` через `SELECT … FOR UPDATE SKIP LOCKED` і переводить їх у `RUNNING`. При виборі враховуються час та пріоритет.
-- Запуски серії вже доступні в `task_instances` після коміту. Обробка Outbox у цьому режимі підтверджує вже записані запуски.
-- `PostgresLeaseStore` зберігає ліз у `cluster_leases`, а `PostgresWorkerRegistry` — heartbeats у `workers`. DLQ цього адаптера черги зберігається в пам’яті процесу.
-
 ---
 
 ## 4. Моделі даних та сховища (Де що зберігається)
@@ -317,20 +307,20 @@ erDiagram
 
 | Дані | [Redis 7](scheduler-common/src/main/kotlin/com/tarashor/scheduler/storage/RedisStorage.kt) | [PostgreSQL 16](scheduler-common/src/main/kotlin/com/tarashor/scheduler/storage/PostgresStores.kt) | [SQLite](scheduler-common/src/main/kotlin/com/tarashor/scheduler/storage/SqliteStores.kt) | [In-memory](scheduler-common/src/main/kotlin/com/tarashor/scheduler/storage/InMemoryStores.kt) | Патерн доступу |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| Готові й захоплені завдання | ZSET та хеші `scheduler:queue:*` | `task_instances` у режимі без Redis | `InMemoryTaskQueue` у конфігурації SQLite | `InMemoryTaskQueue` | Redis Lua за часом і пріоритетом або `FOR UPDATE SKIP LOCKED` у PostgreSQL |
+| Готові й захоплені завдання | ZSET та хеші `scheduler:queue:*` | — | `InMemoryTaskQueue` у конфігурації SQLite | `InMemoryTaskQueue` | Redis Lua за часом і пріоритетом |
 | `TaskInstance`, стан виконання | `scheduler:instances` у режимі лише Redis | `task_instances` у Compose | `task_instances` | Мапа за ID | Пошук за `instance_id` і читання разом із `cloud_tasks` |
 | `QueueSpec` і `TaskSpec` | Адаптери в пам’яті процесу в режимі лише Redis | `queues` і `cloud_tasks` | `queues` і `cloud_tasks` | Мапи за ID | Точкове читання та список завдань за чергою й станом |
 | `TaskSeries` | Маркери доставки, план зберігається в PostgreSQL у Compose | `cloud_task_series` | Локальний стан сервісу | Локальний стан сервісу | Повторний запит за `seriesId` повертає збережений план |
 | `OutboxEvent` | `scheduler:outbox` в адаптері Redis | `outbox_events` для серій | `outbox_events` | Мапа за ID | Опитування `PENDING`, підтвердження `DISPATCHED` |
-| `LeaderLease` і `WorkerInfo` | `scheduler:lease:leader` і `scheduler:workers` | `cluster_leases` і `workers` у режимі без Redis | Ліз у пам’яті, `workers` у SQLite | Ліз і мапа воркерів | TTL лізу й періодичні heartbeats |
-| `DeadLetterEntry` | Хеш `scheduler:queue:dlq` | Пам’ять процесу `PostgresTaskQueue` | Пам’ять процесу | Мапа за ID | Список і повторний запуск за ID запису |
+| `LeaderLease` і `WorkerInfo` | `scheduler:lease:leader` і `scheduler:workers` | — | Ліз у пам’яті, `workers` у SQLite | Ліз і мапа воркерів | TTL лізу й періодичні heartbeats |
+| `DeadLetterEntry` | Хеш `scheduler:queue:dlq` | — | Пам’ять процесу | Мапа за ID | Список і повторний запуск за ID запису |
 | Історичні `JobSpec` і `JobRun` | `scheduler:jobs` і `scheduler:runs` в адаптері Redis | `jobs` і `job_runs` | `jobs` і `job_runs` | Мапи за ID | Доступ через адаптери збереження |
 
 ---
 
 ### SQL DDL Схеми таблиць у PostgreSQL
 
-Таблиці й індекси ініціалізують адаптери в [PostgresStores.kt](scheduler-common/src/main/kotlin/com/tarashor/scheduler/storage/PostgresStores.kt). Таблиці `cluster_leases` і `workers` використовуються як оперативні сховища в режимі без Redis.
+Таблиці й індекси ініціалізують адаптери в [PostgresStores.kt](scheduler-common/src/main/kotlin/com/tarashor/scheduler/storage/PostgresStores.kt).
 
 ```sql
 -- 1. Каталог черг
@@ -358,7 +348,7 @@ CREATE TABLE IF NOT EXISTS cloud_task_series (
     json_data TEXT NOT NULL
 );
 
--- 3. Стан виконання та черга у режимі без Redis
+-- 3. Стан виконання
 CREATE TABLE IF NOT EXISTS task_instances (
     instance_id VARCHAR(255) PRIMARY KEY,
     run_id VARCHAR(255) NOT NULL,
@@ -371,24 +361,7 @@ CREATE TABLE IF NOT EXISTS task_instances (
 CREATE INDEX IF NOT EXISTS idx_task_instances_run_id ON task_instances(run_id);
 CREATE INDEX IF NOT EXISTS idx_task_instances_status ON task_instances(status);
 
--- 4. Ліз координатора у режимі без Redis
-CREATE TABLE IF NOT EXISTS cluster_leases (
-    lease_name VARCHAR(255) PRIMARY KEY,
-    leader_id VARCHAR(255) NOT NULL,
-    fencing_token BIGINT NOT NULL,
-    acquired_at BIGINT NOT NULL,
-    expires_at BIGINT NOT NULL
-);
-
--- 5. Реєстр воркерів у режимі без Redis
-CREATE TABLE IF NOT EXISTS workers (
-    worker_id VARCHAR(255) PRIMARY KEY,
-    status VARCHAR(50) NOT NULL,
-    last_heartbeat BIGINT NOT NULL,
-    json_data TEXT NOT NULL
-);
-
--- 6. Транзакційний Outbox, тип події міститься в json_data
+-- 4. Транзакційний Outbox, тип події міститься в json_data
 CREATE TABLE IF NOT EXISTS outbox_events (
     event_id VARCHAR(255) PRIMARY KEY,
     aggregate_id VARCHAR(255) NOT NULL,
@@ -400,7 +373,7 @@ CREATE TABLE IF NOT EXISTS outbox_events (
 CREATE INDEX IF NOT EXISTS idx_outbox_events_status
     ON outbox_events(status, created_at ASC);
 
--- 7. Історичні записи JobSpec і JobRun
+-- 5. Історичні записи JobSpec і JobRun
 CREATE TABLE IF NOT EXISTS jobs (
     job_id VARCHAR(255) PRIMARY KEY,
     name VARCHAR(255) NOT NULL,
@@ -515,7 +488,7 @@ Redis обслуговує диспетчеризацію, а PostgreSQL збе�
 
 | Характеристика | Redis ZSET і PostgreSQL у проєкті | Як це співвідноситься з журналом Kafka | Вибір у репозиторії |
 | :--- | :--- | :--- | :--- |
-| **Старт за розкладом** | Відбір за часом старту зі ZSET або `scheduled_at` з SQL. | Час доступності завдання потребує окремої логіки планування поверх журналу. | Redis ZSET або PostgreSQL |
+| **Старт за розкладом** | Відбір за часом старту зі ZSET. | Час доступності завдання потребує окремої логіки планування поверх журналу. | Redis ZSET |
 | **Підтвердження й повтор** | Підтвердження конкретного захоплення, окремі повтори та DLQ. | Позиція споживача в партиції та стан виконання окремого завдання моделюються окремо. | Лізи завдань |
 | **Пріоритети** | Внутрішні групи `URGENT`, `NORMAL`, `BULK` і порядок їхнього перегляду. | Пріоритет потребує окремої організації потоків та політики споживання. | Вибір усередині планувальника |
 | **Стан і відновлення** | Стан завдання у PostgreSQL, серії з Outbox, захоплення та heartbeats у Redis. | Журнал може зберігати події, а поточний стан визначає прикладний шар. | Redis + PostgreSQL |
@@ -642,7 +615,7 @@ job-scheduler/
 │       ├── service/ExecutionCompletionService.kt  # Стан виконання й повтори
 │       └── storage/
 │           ├── RedisStorage.kt             # Черга, ліз і реєстр воркерів
-│           ├── PostgresStores.kt           # Метадані, стан і PostgreSQL-черга
+│           ├── PostgresStores.kt           # Метадані, стан і Outbox у PostgreSQL
 │           ├── TaskSeriesStore.kt          # Транзакційний запис серії й Outbox
 │           └── StorageFactory.kt           # Вибір адаптерів за середовищем
 ├── scheduler-coordinator/                 # Outbox, лідерський ліз і відновлення
@@ -715,7 +688,7 @@ export POSTGRES_DB=scheduler POSTGRES_USER=scheduler POSTGRES_PASSWORD=scheduler
 WORKER_ID=worker-alpha ./gradlew :scheduler-worker:bootRun
 ```
 
-Без налаштувань Redis або PostgreSQL застосунки використовують локальні адаптери. Окремі JVM мають окремі in-memory черги, тому для наскрізного запуску в кількох процесах налаштуйте їм спільну чергу.
+Для запуску з PostgreSQL потрібно також вказати `REDIS_HOST`. За відсутності налаштувань обох сховищ застосунки використовують локальні адаптери. Окремі JVM мають окремі in-memory черги, тому для наскрізного запуску в кількох процесах налаштуйте їм спільну чергу.
 
 ---
 

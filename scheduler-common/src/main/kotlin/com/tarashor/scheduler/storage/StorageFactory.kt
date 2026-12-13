@@ -211,7 +211,6 @@ object StorageFactory {
     }
 
     fun createFromEnv(): StorageBundle {
-        // 1. Redis Storage (Primary coordination, sharded ZSET queues & distributed locks)
         val redisHost = System.getenv("REDIS_HOST")
         if (!redisHost.isNullOrBlank()) {
             val redisPort = System.getenv("REDIS_PORT")?.toIntOrNull() ?: 6379
@@ -228,28 +227,10 @@ object StorageFactory {
             )
         }
 
-        // 2. Standalone PostgreSQL Storage (when Redis is not configured)
-        val pgUrl = getPostgresJdbcUrl()
-        if (!pgUrl.isNullOrBlank()) {
-            val pgUser = System.getenv("POSTGRES_USER") ?: "postgres"
-            val pgPass = System.getenv("POSTGRES_PASSWORD") ?: "postgres"
-            val maxPool = System.getenv("POSTGRES_MAX_POOL_SIZE")?.toIntOrNull() ?: 15
-            logger.info("Initializing full PostgreSQL storage at $pgUrl (SKIP LOCKED TaskQueue, PostgresLeaseStore)")
-            val pgStorage = PostgresSchedulerStorage(pgUrl, pgUser, pgPass, maxPool)
-            val pgQueue = PostgresTaskQueue(pgStorage.dataSource)
-            val pgLease = PostgresLeaseStore(pgStorage.dataSource)
-            return StorageBundle(
-                storage = pgStorage,
-                leaseStore = pgLease,
-                taskQueue = pgQueue,
-                jobMetadataStore = pgStorage,
-                runHistoryStore = pgStorage,
-                workerRegistry = pgStorage,
-                outboxStore = pgStorage
-            )
+        require(getPostgresJdbcUrl() == null) {
+            "REDIS_HOST must be set when PostgreSQL is configured. Redis provides the task queue and worker coordination."
         }
 
-        // 3. SQLite Storage
         val sqliteDb = System.getenv("SQLITE_DB")
         if (!sqliteDb.isNullOrBlank()) {
             logger.info("Initializing SQLite storage at $sqliteDb")
@@ -264,7 +245,6 @@ object StorageFactory {
             )
         }
 
-        // 4. In-Memory Storage (Default / Hermetic Tests)
         logger.info("Initializing in-memory storage (default)")
         val inMemory = InMemorySchedulerStorage()
         return StorageBundle(
