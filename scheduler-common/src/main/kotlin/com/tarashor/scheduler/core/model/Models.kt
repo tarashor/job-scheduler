@@ -1,5 +1,6 @@
 package com.tarashor.scheduler.core.model
 
+import kotlinx.serialization.EncodeDefault
 import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
@@ -64,6 +65,8 @@ data class JobExecution(
     val attempt: Int = 1,
     val maxRetries: Int = 3,
     val action: JobAction,
+    @OptIn(ExperimentalSerializationApi::class)
+    @EncodeDefault
     val scheduledAtEpochMs: Long = System.currentTimeMillis(),
     val startedAtEpochMs: Long? = null,
     val completedAtEpochMs: Long? = null,

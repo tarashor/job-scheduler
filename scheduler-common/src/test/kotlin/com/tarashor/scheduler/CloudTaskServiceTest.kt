@@ -92,12 +92,12 @@ class CloudTaskServiceTest {
         assertEquals(task.scheduleTimeEpochMs, duplicate.scheduleTimeEpochMs)
 
         // 3. Force-run task now (overrides schedule delay)
-        val forced = service.runTask("default", "delayed-task-1")
+        val forced = assertNotNull(service.runTask("delayed-task-1"))
         assertTrue(forced.scheduleTimeEpochMs <= System.currentTimeMillis())
 
         // 4. Delete task
         val secondTask = service.createTask("default", TaskSpec(taskId = "to-delete"))
-        assertTrue(service.deleteTask("default", "to-delete"))
-        assertNull(service.getTask("default", "to-delete"))
+        assertTrue(service.deleteTask("to-delete"))
+        assertNull(service.getTask("to-delete"))
     }
 }

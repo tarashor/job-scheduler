@@ -150,19 +150,12 @@
 
             <div class="section-header">
                 <h2>Tasks & Delayed Executions</h2>
-                <div style="display: flex; gap: 8px; align-items: center;">
-                    <label style="font-size: 12px; color: var(--text-secondary);">Queue:</label>
-                    <select id="queueFilterSelect" onchange="filterTasks()" class="form-control" style="width: auto; padding: 4px 8px; font-size: 12px;">
-                        <option value="ALL">All Queues</option>
-                    </select>
-                </div>
             </div>
             <div class="card" style="padding: 0; overflow-x: auto;">
                 <table>
                     <thead>
                         <tr>
                             <th>Task ID</th>
-                            <th>Queue</th>
                             <th>Target / Action</th>
                             <th>Priority</th>
                             <th>Status</th>
@@ -172,7 +165,7 @@
                             <th>Operations</th>
                         </tr>
                     </thead>
-                    <tbody id="tasksBody"><tr><td colspan="9" style="text-align:center;">Loading tasks...</td></tr></tbody>
+                    <tbody id="tasksBody"><tr><td colspan="8" style="text-align:center;">Loading tasks...</td></tr></tbody>
                 </table>
             </div>
         </div>
@@ -307,7 +300,6 @@
     </div>
 
     <script>
-        let cachedQueues = [];
         let pendingTaskSeries = null;
 
         function switchTab(tabId) {
@@ -372,17 +364,17 @@
                 document.getElementById('statDlq').textContent = health.dlqSize;
             }
 
-            // Cloud Queues
-            const queues = await fetchJson('/api/queues');
+            const [queues, tasks] = await Promise.all([fetchJson('/api/queues'), fetchJson('/api/tasks')]);
             if (queues) {
-                cachedQueues = queues;
                 document.getElementById('statQueues').textContent = queues.length;
                 renderQueues(queues);
-                updateQueueFilterSelect(queues);
-                await loadTasksForActiveFilter();
             } else {
                 showTableError('queuesBody', 'Could not load queues.');
-                showTableError('tasksBody', 'Could not load tasks because the queue list is unavailable.');
+            }
+            if (tasks) {
+                renderTasks(tasks);
+            } else {
+                showTableError('tasksBody', 'Could not load tasks.');
             }
 
             // Workers
@@ -397,19 +389,6 @@
             const dlq = await fetchJson('/api/dlq');
             if (dlq) {
                 renderDlq(dlq);
-            }
-        }
-
-        function updateQueueFilterSelect(queues) {
-            const filterSelect = document.getElementById('queueFilterSelect');
-            const currentVal = filterSelect.value;
-            let html = '<option value="ALL">All Queues</option>';
-            queues.forEach(q => {
-                html += `<option value="${q.queueId}">${q.queueId}</option>`;
-            });
-            filterSelect.innerHTML = html;
-            if (queues.some(q => q.queueId === currentVal)) {
-                filterSelect.value = currentVal;
             }
         }
 
@@ -451,43 +430,13 @@
             cell.textContent = message;
         }
 
-        async function loadTasksForActiveFilter() {
-            const filterVal = document.getElementById('queueFilterSelect').value;
-            const queueIds = filterVal === 'ALL' ? cachedQueues.map(q => q.queueId) : [filterVal];
-            const allTasks = [];
-            for (const queueId of queueIds) {
-                const tasks = await fetchJson(`/api/queues/${encodeURIComponent(queueId)}/tasks`);
-                if (!tasks) {
-                    showTableError('tasksBody', 'Could not load tasks.');
-                    return;
-                }
-                allTasks.push(...tasks);
-            }
-            renderTasks(allTasks);
-        }
-
-        function filterTasks() {
-            loadTasksForActiveFilter();
-        }
-
         function renderTasks(tasks) {
             const tbody = document.getElementById('tasksBody');
             if (tasks.length === 0) {
-                tbody.innerHTML = '<tr><td colspan="9" style="text-align:center; color: var(--text-secondary);">No tasks in selected queue(s)</td></tr>';
+                tbody.innerHTML = '<tr><td colspan="8" style="text-align:center; color: var(--text-secondary);">No tasks found</td></tr>';
                 return;
             }
             tbody.innerHTML = tasks.map(t => {
-                let targetDisplay = '-';
-                if (t.target) {
-                    if (t.target.type === 'HttpRequest') {
-                        targetDisplay = `<code>${t.target.httpMethod || 'POST'} ${t.target.url}</code>`;
-                    } else if (t.target.type === 'Shell') {
-                        targetDisplay = `<code>$ ${t.target.command}</code>`;
-                    } else {
-                        targetDisplay = `<code>${JSON.stringify(t.target)}</code>`;
-                    }
-                }
-
                 const scheduledAt = t.scheduledAtEpochMs ?? t.scheduleTimeEpochMs;
                 const scheduledTime = new Date(scheduledAt).toLocaleString();
                 const schedDiffMs = scheduledAt - Date.now();
@@ -501,24 +450,39 @@
 
                 const isTerminal = t.status === 'COMPLETED' || t.status === 'FAILED' || t.status === 'CANCELLED';
 
-                const shortId = t.taskId.length > 26 ? `${t.taskId.slice(0, 14)}…${t.taskId.slice(-9)}` : t.taskId;
                 return `
                     <tr>
-                        <td><strong><code>${shortId}</code></strong></td>
-                        <td><code>${t.queueId}</code></td>
-                        <td>${targetDisplay}</td>
+                        <td><strong><code class="task-id"></code></strong></td>
+                        <td><code class="task-target"></code></td>
                         <td>${t.priority ?? 'NORMAL'}</td>
                         <td><span class="status-badge status-${t.status}">${t.status}</span></td>
                         <td>${schedDisplay}</td>
                         <td>${t.attempt} / ${t.maxAttempts}</td>
                         <td>${new Date(t.createdAtEpochMs).toLocaleTimeString()}</td>
                         <td style="display: flex; gap: 6px;">
-                            ${!isTerminal ? `<button onclick="forceRunTask('${t.queueId}', '${t.taskId}')" class="btn-sm">Run Now</button>` : ''}
-                            <button onclick="deleteTask('${t.queueId}', '${t.taskId}')" class="btn-sm btn-danger">Cancel</button>
+                            ${!isTerminal ? '<button data-action="run" class="btn-sm">Run Now</button>' : ''}
+                            <button data-action="cancel" class="btn-sm btn-danger">Cancel</button>
                         </td>
                     </tr>
                 `;
             }).join('');
+
+            tasks.forEach((task, index) => {
+                const row = tbody.rows[index];
+                const { taskId, target } = task;
+                const shortId = taskId.length > 26 ? `${taskId.slice(0, 14)}…${taskId.slice(-9)}` : taskId;
+                row.querySelector('.task-id').textContent = shortId;
+                const targetCell = row.querySelector('.task-target');
+                if (target?.type === 'HttpRequest') {
+                    targetCell.textContent = `${target.httpMethod || 'POST'} ${target.url}`;
+                } else if (target?.type === 'Shell') {
+                    targetCell.textContent = `$ ${target.command}`;
+                } else {
+                    targetCell.textContent = target ? JSON.stringify(target) : '-';
+                }
+                row.querySelector('[data-action="run"]')?.addEventListener('click', () => forceRunTask(taskId));
+                row.querySelector('[data-action="cancel"]').addEventListener('click', () => deleteTask(taskId));
+            });
         }
 
         function renderWorkers(workers) {
@@ -679,8 +643,8 @@
             setTimeout(refreshData, 200);
         }
 
-        async function forceRunTask(queueId, taskId) {
-            const path = `/api/queues/${encodeURIComponent(queueId)}/tasks/${encodeURIComponent(taskId)}/run`;
+        async function forceRunTask(taskId) {
+            const path = `/api/tasks/${encodeURIComponent(taskId)}/run`;
             try {
                 const response = await fetch(path, { method: 'POST' });
                 if (!response.ok) {
@@ -693,9 +657,17 @@
             }
         }
 
-        async function deleteTask(queueId, taskId) {
-            await fetch(`/api/queues/${queueId}/tasks/${taskId}`, { method: 'DELETE' });
-            setTimeout(refreshData, 200);
+        async function deleteTask(taskId) {
+            try {
+                const response = await fetch(`/api/tasks/${encodeURIComponent(taskId)}`, { method: 'DELETE' });
+                if (!response.ok) {
+                    alert(`Could not cancel task (HTTP ${response.status}).`);
+                    return;
+                }
+                setTimeout(refreshData, 200);
+            } catch (error) {
+                alert('Could not reach the scheduler to cancel the task.');
+            }
         }
 
         async function retryDlq(dlqId) {

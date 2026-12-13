@@ -1,6 +1,8 @@
 package com.tarashor.scheduler.api
 
 import com.tarashor.scheduler.core.model.*
+import com.tarashor.scheduler.service.CloudTaskService
+import kotlinx.coroutines.runBlocking
 import org.junit.jupiter.api.Test
 import org.springframework.beans.factory.annotation.Autowired
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc
@@ -16,6 +18,9 @@ class ApiApplicationTest {
 
     @Autowired
     private lateinit var mockMvc: MockMvc
+
+    @Autowired
+    private lateinit var cloudTaskService: CloudTaskService
 
     @Test
     fun `contextLoads and health endpoint responds`() {
@@ -50,7 +55,37 @@ class ApiApplicationTest {
             .andExpect(status().isOk)
             .andExpect(jsonPath("$.priority").value("URGENT"))
 
+        mockMvc.perform(get("/api/tasks").param("status", "QUEUED"))
+            .andExpect(status().isOk)
+            .andExpect(jsonPath("$[?(@.taskId == 'urgent-api-task')]").exists())
+
         mockMvc.perform(delete("/api/tasks/urgent-api-task")).andExpect(status().isOk)
+    }
+
+    @Test
+    fun `existing tasks in named queues are accessible by task ID`() {
+        val taskId = "existing-named-queue-task"
+        val queueId = "existing-queue"
+        runBlocking {
+            cloudTaskService.createTask(queueId, TaskSpec(taskId = taskId))
+        }
+
+        mockMvc.perform(get("/api/tasks"))
+            .andExpect(status().isOk)
+            .andExpect(jsonPath("$[?(@.taskId == '$taskId')]").exists())
+
+        mockMvc.perform(get("/api/tasks/{taskId}", taskId))
+            .andExpect(status().isOk)
+            .andExpect(jsonPath("$.queueId").value(queueId))
+
+        mockMvc.perform(post("/api/tasks/{taskId}/run", taskId))
+            .andExpect(status().isOk)
+            .andExpect(jsonPath("$.queueId").value(queueId))
+
+        mockMvc.perform(delete("/api/tasks/{taskId}", taskId)).andExpect(status().isOk)
+        mockMvc.perform(get("/api/tasks/{taskId}", taskId)).andExpect(status().isNotFound)
+        mockMvc.perform(post("/api/tasks/{taskId}/run", taskId)).andExpect(status().isNotFound)
+        mockMvc.perform(delete("/api/tasks/{taskId}", taskId)).andExpect(status().isNotFound)
     }
 
     @Test
@@ -88,7 +123,7 @@ class ApiApplicationTest {
     }
 
     @Test
-    fun `test Cloud Tasks queues and tasks REST endpoints`() {
+    fun `queue catalog and HTTP target endpoints remain available`() {
         // 1. Create a queue by name and accept older payloads with server defaults.
         mockMvc.perform(
             post("/api/queues")
@@ -140,13 +175,13 @@ class ApiApplicationTest {
         """.trimIndent()
 
         mockMvc.perform(
-            post("/api/queues/email-notifications/tasks")
+            post("/api/tasks")
                 .contentType(MediaType.APPLICATION_JSON)
                 .content(taskPayload)
         )
             .andExpect(status().isCreated)
             .andExpect(jsonPath("$.taskId").value("welcome-email-user-123"))
-            .andExpect(jsonPath("$.queueId").value("email-notifications"))
+            .andExpect(jsonPath("$.queueId").value("default"))
             .andExpect(jsonPath("$.status").value("QUEUED"))
 
         // 4. Pause queue
@@ -167,6 +202,18 @@ class ApiApplicationTest {
         )
             .andExpect(status().isOk)
             .andExpect(jsonPath("$.status").value("SUCCESS"))
+    }
+
+    @Test
+    fun `queue-specific task routes are retired`() {
+        val tasks = "/api/queues/default/tasks"
+        val task = "$tasks/retired-route-task"
+        mockMvc.perform(get(tasks)).andExpect(status().isNotFound)
+        mockMvc.perform(post(tasks).contentType(MediaType.APPLICATION_JSON).content("{}"))
+            .andExpect(status().isNotFound)
+        mockMvc.perform(get(task)).andExpect(status().isNotFound)
+        mockMvc.perform(post("$task/run")).andExpect(status().isNotFound)
+        mockMvc.perform(delete(task)).andExpect(status().isNotFound)
     }
 }
 

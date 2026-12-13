@@ -606,7 +606,7 @@ job-scheduler/
 │       └── outbox/TransactionalOutboxDispatcher.kt
 ├── scheduler-api/                         # REST API й веб-панель
 │   ├── src/main/kotlin/com/tarashor/scheduler/api/
-│   │   ├── CloudTaskController.kt           # Черги, завдання, серії та mock-ціль
+│   │   ├── TaskController.kt                # Черги, завдання, серії та mock-ціль
 │   │   ├── ApiController.kt                 # Стан кластера, воркери, DLQ
 │   │   └── DashboardController.kt
 │   └── src/main/resources/static/index.html
@@ -685,7 +685,7 @@ WORKER_ID=worker-alpha ./gradlew :scheduler-worker:bootRun
 
 Відкрийте [http://localhost:8080/](http://localhost:8080/).
 
-- **Queues & Delayed Tasks** показує стани черг, лічильники та завдання. У формі **Enqueue Task** задаються HTTP або Shell-дія, пріоритет, затримка першого запуску, кількість запусків та інтервал. Кожен запуск серії має окремий рядок і дату старту. Кнопки **Run Now** та **Cancel** стосуються окремих запусків. **Quick Test Task** надсилає завдання на вбудований mock-ендпоінт.
+- **Queues & Delayed Tasks** показує стани черг, лічильники та спільний список завдань. У формі **Enqueue Task** задаються HTTP або Shell-дія, пріоритет, затримка першого запуску, кількість запусків та інтервал. Кожен запуск серії має окремий рядок і дату старту. Кнопки **Run Now** та **Cancel** використовують ID завдання. **Quick Test Task** надсилає завдання на вбудований mock-ендпоінт.
 - **Cluster & DLQ** показує реєстр воркерів, стан лізу, токен і записи DLQ. Доступні звільнення лідерського лізу та повтор із DLQ.
 
 ---
@@ -694,7 +694,7 @@ WORKER_ID=worker-alpha ./gradlew :scheduler-worker:bootRun
 
 ### Черги завдань: Queues API
 
-Ці ендпоінти керують каталогом логічних черг. Для звичайного подання через `/api/tasks` і `/api/tasks/series` використовується `default`, а внутрішню чергу виконання визначає пріоритет. Адаптер API також підтримує `GET /api/queues/{queueId}`, `DELETE /api/queues/{queueId}` та ендпоінти завдань із префіксом `/api/queues/{queueId}/tasks`.
+Ці ендпоінти керують каталогом логічних черг. Нові завдання та серії належать до логічної черги `default`, а внутрішню чергу виконання визначає пріоритет. Дії над завданнями використовують маршрути `/api/tasks` та ID завдання. Каталог окремо підтримує `GET /api/queues/{queueId}` і `DELETE /api/queues/{queueId}`.
 
 #### 1. Список усіх черг та їхня статистика
 
@@ -834,7 +834,7 @@ curl -fsS -X POST http://localhost:8080/api/tasks/series \
 curl -fsS 'http://localhost:8080/api/tasks?status=COMPLETED' | jq
 ```
 
-`GET /api/tasks` повертає завдання логічної черги `default`. Параметр `status` необов’язковий. Для іншої черги використайте `GET /api/queues/{queueId}/tasks`.
+`GET /api/tasks` повертає до 100 завдань із усіх логічних черг, починаючи з найновіших. Параметр `status` необов’язковий.
 
 #### 4. Отримання інформації про конкретне завдання
 

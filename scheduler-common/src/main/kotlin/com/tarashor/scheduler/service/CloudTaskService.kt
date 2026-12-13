@@ -33,10 +33,10 @@ interface CloudTaskService {
 
     suspend fun createTask(queueId: String, task: TaskSpec): TaskSpec
     suspend fun scheduleSeries(queueId: String, request: TaskSeriesRequest): TaskSeries
-    fun getTask(queueId: String, taskId: String): TaskSpec?
-    fun listTasks(queueId: String? = null, status: TaskStatus? = null, limit: Int = 100): List<TaskSpec>
-    suspend fun deleteTask(queueId: String, taskId: String): Boolean
-    suspend fun runTask(queueId: String, taskId: String): TaskSpec
+    fun getTask(taskId: String): TaskSpec?
+    fun listTasks(status: TaskStatus? = null, limit: Int = 100): List<TaskSpec>
+    suspend fun deleteTask(taskId: String): Boolean
+    suspend fun runTask(taskId: String): TaskSpec?
 }
 
 class DefaultCloudTaskService(
@@ -218,30 +218,25 @@ class DefaultCloudTaskService(
     private fun getOrCreateQueue(queueId: String): QueueSpec = queueStore.getQueue(queueId)
         ?: QueueSpec(queueId = queueId).also(queueStore::saveQueue)
 
-    override fun getTask(queueId: String, taskId: String): TaskSpec? {
-        val task = taskStore.getTask(taskId) ?: return null
-        return if (task.queueId == queueId) task else null
-    }
+    override fun getTask(taskId: String): TaskSpec? = taskStore.getTask(taskId)
 
-    override fun listTasks(queueId: String?, status: TaskStatus?, limit: Int): List<TaskSpec> {
-        return taskStore.listTasks(queueId = queueId, status = status, limit = limit)
-    }
+    override fun listTasks(status: TaskStatus?, limit: Int): List<TaskSpec> =
+        taskStore.listTasks(status = status, limit = limit)
 
-    override suspend fun deleteTask(queueId: String, taskId: String): Boolean {
+    override suspend fun deleteTask(taskId: String): Boolean {
         val task = taskStore.getTask(taskId) ?: return false
-        if (task.queueId != queueId) return false
         if (task.seriesId != null) taskQueue.cancelSeriesRun(task.toJobExecution())
         val deleted = taskStore.deleteTask(taskId)
         if (deleted) {
             val cancelled = task.copy(status = TaskStatus.CANCELLED)
             runHistoryStore.saveTaskInstance(cancelled.toJobExecution())
-            logger.info("Cancelled/Deleted Cloud Task '$taskId' from queue '$queueId'")
+            logger.info("Cancelled/Deleted Cloud Task '$taskId' from queue '${task.queueId}'")
         }
         return deleted
     }
 
-    override suspend fun runTask(queueId: String, taskId: String): TaskSpec {
-        val task = getTask(queueId, taskId) ?: throw IllegalArgumentException("Task '$taskId' not found in queue '$queueId'")
+    override suspend fun runTask(taskId: String): TaskSpec? {
+        val task = taskStore.getTask(taskId) ?: return null
         val now = System.currentTimeMillis()
         val forced = task.copy(
             scheduleTimeEpochMs = now,
@@ -259,7 +254,7 @@ class DefaultCloudTaskService(
         val execution = forced.toJobExecution()
         runHistoryStore.saveTaskInstance(execution)
         if (forced.seriesId != null) taskQueue.rescheduleSeriesRun(execution) else taskQueue.enqueue(execution)
-        logger.info("Force-run triggered for Cloud Task '$taskId' in queue '$queueId' (dispatched immediately)")
+        logger.info("Force-run triggered for Cloud Task '$taskId' in queue '${task.queueId}' (dispatched immediately)")
         return forced
     }
 }
