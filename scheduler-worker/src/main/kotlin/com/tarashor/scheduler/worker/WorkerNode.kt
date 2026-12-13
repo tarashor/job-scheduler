@@ -5,7 +5,6 @@ import com.tarashor.scheduler.queue.TaskQueue
 import com.tarashor.scheduler.service.DefaultExecutionCompletionService
 import com.tarashor.scheduler.service.ExecutionCompletionService
 import com.tarashor.scheduler.storage.RunHistoryStore
-import com.tarashor.scheduler.storage.SchedulerStorage
 import com.tarashor.scheduler.storage.WorkerRegistry
 import kotlinx.coroutines.*
 import org.slf4j.LoggerFactory
@@ -18,11 +17,10 @@ class WorkerNode(
     val capacity: Int = 4,
     private val taskQueue: TaskQueue,
     private val workerRegistry: WorkerRegistry,
-    private val runHistoryStore: RunHistoryStore? = null,
+    private val runHistoryStore: RunHistoryStore,
     private val taskRunner: TaskRunner = DefaultTaskRunner(),
-    private val completionService: ExecutionCompletionService? = null,
+    private val completionService: ExecutionCompletionService = DefaultExecutionCompletionService(runHistoryStore, taskQueue),
     private val heartbeatIntervalMs: Long = 2_000,
-    private val onTaskCompleted: (suspend (TaskInstance, TaskExecutionResult) -> Unit)? = null,
     private val urgentReservedSlots: Int = 0,
     private val cloudTasksOnly: Boolean = false
 ) {
@@ -32,42 +30,11 @@ class WorkerNode(
         }
     }
 
-    // Backward-compatible constructor for monolithic/composite storage
-    constructor(
-        workerId: String,
-        capacity: Int = 4,
-        taskQueue: TaskQueue,
-        storage: SchedulerStorage,
-        taskRunner: TaskRunner = DefaultTaskRunner(),
-        heartbeatIntervalMs: Long = 2_000,
-        onTaskCompleted: (suspend (TaskInstance, TaskExecutionResult) -> Unit)? = null
-    ) : this(
-        workerId = workerId,
-        capacity = capacity,
-        taskQueue = taskQueue,
-        workerRegistry = storage,
-        runHistoryStore = storage,
-        taskRunner = taskRunner,
-        heartbeatIntervalMs = heartbeatIntervalMs,
-        onTaskCompleted = onTaskCompleted
-    )
     private val logger = LoggerFactory.getLogger("Worker-$workerId")
     private val scope = CoroutineScope(Dispatchers.Default + SupervisorJob())
     private val isRunning = AtomicBoolean(false)
     private val currentLoad = AtomicInteger(0)
     private val activeTasks = ConcurrentHashMap<String, TaskInstance>()
-    private val effectiveCompletionService: ExecutionCompletionService? =
-        runHistoryStore?.let {
-            // A supplied callback is the legacy remote/coordinator completion
-            // path. Do not also apply the local transition or failures would be
-            // retried twice. In standalone workers, use the shared local service.
-            completionService ?: if (onTaskCompleted == null) {
-                DefaultExecutionCompletionService(it, taskQueue)
-            } else {
-                null
-            }
-        }
-
     fun start() {
         if (!isRunning.compareAndSet(false, true)) return
         logger.info("Worker '$workerId' starting with capacity $capacity")
@@ -133,7 +100,7 @@ class WorkerNode(
 
     private suspend fun executeTask(task: TaskInstance) {
         if (cloudTasksOnly && task.triggerSource != "CLOUD_TASKS") {
-            runHistoryStore?.saveTaskInstance(task.copy(status = TaskStatus.CANCELLED, completedAtEpochMs = System.currentTimeMillis()))
+            runHistoryStore.saveTaskInstance(task.copy(status = TaskStatus.CANCELLED, completedAtEpochMs = System.currentTimeMillis()))
             taskQueue.ack(task)
             return
         }
@@ -144,7 +111,7 @@ class WorkerNode(
             lastHeartbeatEpochMs = System.currentTimeMillis()
         )
         activeTasks[runningTask.taskInstanceId] = runningTask
-        runHistoryStore?.saveTaskInstance(runningTask)
+        runHistoryStore.saveTaskInstance(runningTask)
         logger.info("Worker '$workerId' executing task '${runningTask.taskInstanceId}' (Attempt ${runningTask.attempt})")
 
         val result = try {
@@ -159,14 +126,7 @@ class WorkerNode(
             )
         }
 
-        // State transitions and retry policy have one owner. In a standalone
-        // worker this is the shared local service; when a coordinator callback
-        // is supplied, that callback is the owner instead.
-        if (effectiveCompletionService != null) {
-            effectiveCompletionService.complete(runningTask, result)
-        } else {
-            onTaskCompleted?.invoke(runningTask, result)
-        }
+        completionService.complete(runningTask, result)
         taskQueue.ack(runningTask)
     }
 

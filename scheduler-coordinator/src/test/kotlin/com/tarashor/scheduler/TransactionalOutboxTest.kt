@@ -8,6 +8,7 @@ import com.tarashor.scheduler.outbox.TransactionalOutboxDispatcher
 import com.tarashor.scheduler.queue.InMemoryTaskQueue
 import com.tarashor.scheduler.storage.InMemoryOutboxStore
 import com.tarashor.scheduler.storage.SqliteSchedulerStorage
+import com.tarashor.scheduler.storage.TASK_SERIES_EVENT
 import kotlinx.coroutines.runBlocking
 import org.junit.jupiter.api.Test
 import java.io.File
@@ -24,36 +25,36 @@ class TransactionalOutboxTest {
         val dispatcher = TransactionalOutboxDispatcher(outboxStore, queue)
 
         val task1 = TaskInstance(
-            taskInstanceId = "outbox-task-1",
+            executionId = "outbox-task-1",
             runId = "run-1",
             jobId = "job-1",
-            taskId = "t1",
             action = TaskAction.Shell("echo outbox 1"),
             scheduledAtEpochMs = System.currentTimeMillis()
         )
         val event1 = OutboxEvent(
             eventId = UUID.randomUUID().toString(),
+            aggregateType = TASK_SERIES_EVENT,
             aggregateId = task1.taskInstanceId,
-            taskInstance = task1
+            jobExecution = task1
         )
         outboxStore.saveOutboxEvent(event1)
 
         val task2 = TaskInstance(
-            taskInstanceId = "outbox-task-2",
+            executionId = "outbox-task-2",
             runId = "run-1",
             jobId = "job-1",
-            taskId = "t2",
             action = TaskAction.Shell("echo outbox 2"),
             scheduledAtEpochMs = System.currentTimeMillis()
         )
         val event2 = OutboxEvent(
             eventId = UUID.randomUUID().toString(),
+            aggregateType = TASK_SERIES_EVENT,
             aggregateId = task2.taskInstanceId,
-            taskInstance = task2
+            jobExecution = task2
         )
         outboxStore.saveOutboxEvent(event2)
 
-        assertEquals(2, outboxStore.fetchPendingOutboxEvents().size)
+        assertEquals(2, outboxStore.fetchPendingSeriesEvents(10).size)
         assertEquals(0, queue.queueSize())
 
         // Run outbox dispatcher batch
@@ -61,7 +62,7 @@ class TransactionalOutboxTest {
         assertEquals(2, dispatched)
 
         // All pending events drained and present in task queue
-        assertEquals(0, outboxStore.fetchPendingOutboxEvents().size)
+        assertEquals(0, outboxStore.fetchPendingSeriesEvents(10).size)
         assertEquals(2, queue.queueSize())
 
         val polled = queue.poll(maxWaitMs = 100)
@@ -75,31 +76,31 @@ class TransactionalOutboxTest {
 
         val sqliteStorage = SqliteSchedulerStorage(dbFile.absolutePath)
         val queue = InMemoryTaskQueue()
-        val dispatcher = TransactionalOutboxDispatcher(sqliteStorage, queue)
 
         val task = TaskInstance(
-            taskInstanceId = "durable-task-100",
+            executionId = "durable-task-100",
             runId = "run-100",
             jobId = "job-100",
-            taskId = "t100",
             action = TaskAction.Shell("echo sqlite outbox"),
             scheduledAtEpochMs = System.currentTimeMillis()
         )
         val event = OutboxEvent(
             eventId = "evt-100",
+            aggregateType = TASK_SERIES_EVENT,
             aggregateId = task.taskInstanceId,
-            taskInstance = task
+            jobExecution = task
         )
         sqliteStorage.saveOutboxEvent(event)
 
-        val pendingBefore = sqliteStorage.fetchPendingOutboxEvents()
+        val reopenedStorage = SqliteSchedulerStorage(dbFile.absolutePath)
+        val pendingBefore = reopenedStorage.fetchPendingSeriesEvents(10)
         assertEquals(1, pendingBefore.size)
         assertEquals(OutboxStatus.PENDING, pendingBefore[0].status)
 
-        // Dispatch
+        val dispatcher = TransactionalOutboxDispatcher(reopenedStorage, queue)
         dispatcher.dispatchPendingBatch()
 
-        val pendingAfter = sqliteStorage.fetchPendingOutboxEvents()
+        val pendingAfter = sqliteStorage.fetchPendingSeriesEvents(10)
         assertEquals(0, pendingAfter.size, "Pending events should be 0 after successful dispatch")
 
         assertEquals(1, queue.queueSize())

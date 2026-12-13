@@ -11,7 +11,6 @@ data class StorageBundle(
     val storage: SchedulerStorage,
     val leaseStore: LeaseStore,
     val taskQueue: TaskQueue,
-    val jobMetadataStore: JobMetadataStore = storage,
     val runHistoryStore: RunHistoryStore = storage,
     val workerRegistry: WorkerRegistry = storage,
     val outboxStore: OutboxStore = storage,
@@ -21,7 +20,7 @@ data class StorageBundle(
 object StorageFactory {
     private val logger = LoggerFactory.getLogger(StorageFactory::class.java)
 
-    fun getPostgresJdbcUrl(): String? {
+    private fun getPostgresJdbcUrl(): String? {
         val direct = System.getenv("POSTGRES_JDBC_URL") ?: System.getenv("POSTGRES_URL")
         if (!direct.isNullOrBlank()) return direct
         val host = System.getenv("POSTGRES_HOST")
@@ -35,8 +34,7 @@ object StorageFactory {
 
     /**
      * Creates storage tailored for the scheduler-api microservice.
-     * Supports isolated persistent metadata DB (PostgreSQL / SQLite) for Job Specs,
-     * while delegating task queue and leases to Redis.
+     * Uses PostgreSQL for task metadata when configured.
      */
     fun createApiStorageFromEnv(): StorageBundle {
         val baseBundle = createFromEnv()
@@ -46,18 +44,15 @@ object StorageFactory {
             val pgUser = System.getenv("POSTGRES_USER") ?: "postgres"
             val pgPass = System.getenv("POSTGRES_PASSWORD") ?: "postgres"
             val maxPool = System.getenv("POSTGRES_MAX_POOL_SIZE")?.toIntOrNull() ?: 15
-            logger.info("Database-per-Microservice: Using scalable PostgreSQL JobMetadataStore at $pgUrl (poolSize=$maxPool)")
+            logger.info("API: using PostgreSQL task storage at $pgUrl (poolSize=$maxPool)")
 
             val ds = PostgresDataSourceFactory.createDataSource(pgUrl, pgUser, pgPass, maxPoolSize = maxPool, poolName = "ApiPostgresPool")
             initializePostgresCloudTaskSchema(ds)
-            val jobStore = PostgresJobMetadataStore(ds)
             val runStore = PostgresRunHistoryStore(ds)
-            val outboxStore = PostgresOutboxStore(ds)
             val queueStore = PostgresQueueStore(ds)
             val taskStore = PostgresTaskStore(ds)
 
             val composite = CompositeSchedulerStorage(
-                jobMetadataStore = jobStore,
                 runHistoryStore = runStore,
                 workerRegistry = baseBundle.workerRegistry,
                 queueStore = queueStore,
@@ -67,32 +62,8 @@ object StorageFactory {
                 storage = composite,
                 leaseStore = baseBundle.leaseStore,
                 taskQueue = baseBundle.taskQueue,
-                jobMetadataStore = jobStore,
                 runHistoryStore = runStore,
-                workerRegistry = baseBundle.workerRegistry,
-                outboxStore = outboxStore,
                 taskSeriesStore = JdbcTaskSeriesStore { ds.connection }
-            )
-        }
-
-        val metadataDbPath = System.getenv("METADATA_SQLITE_PATH")
-            ?: System.getenv("METADATA_DB_PATH")
-
-        if (!metadataDbPath.isNullOrBlank()) {
-            logger.info("Database-per-Microservice: Using dedicated SQLite JobMetadataStore at $metadataDbPath")
-            val jobStore = SqliteJobMetadataStore(metadataDbPath)
-            val composite = CompositeSchedulerStorage(
-                jobMetadataStore = jobStore,
-                runHistoryStore = baseBundle.runHistoryStore,
-                workerRegistry = baseBundle.workerRegistry
-            )
-            return StorageBundle(
-                storage = composite,
-                leaseStore = baseBundle.leaseStore,
-                taskQueue = baseBundle.taskQueue,
-                jobMetadataStore = jobStore,
-                runHistoryStore = baseBundle.runHistoryStore,
-                workerRegistry = baseBundle.workerRegistry
             )
         }
 
@@ -101,10 +72,7 @@ object StorageFactory {
 
     /**
      * Creates storage tailored for the stateless scheduler-worker microservice.
-     * Workers use Redis for the queue and worker registry, but share the durable
-     * PostgreSQL run-history store with the API and coordinator. Keeping the
-     * execution state in Redis here would make worker updates invisible to the
-     * coordinator when PostgreSQL is configured for the control plane.
+     * Shares PostgreSQL execution state with the API and coordinators.
      */
     fun createWorkerStorageFromEnv(): StorageBundle {
         val baseBundle = createFromEnv()
@@ -123,25 +91,7 @@ object StorageFactory {
                 maxPoolSize = maxPool,
                 poolName = "WorkerRunHistoryPool"
             )
-            val runStore = PostgresRunHistoryStore(dataSource)
-            val composite = CompositeSchedulerStorage(
-                // These delegates are intentionally retained from the base bundle.
-                // Worker execution only needs RunHistoryStore, WorkerRegistry and
-                // TaskQueue; job metadata remains outside the worker boundary.
-                jobMetadataStore = baseBundle.jobMetadataStore,
-                runHistoryStore = runStore,
-                workerRegistry = baseBundle.workerRegistry,
-                outboxStore = baseBundle.outboxStore
-            )
-            return StorageBundle(
-                storage = composite,
-                leaseStore = baseBundle.leaseStore,
-                taskQueue = baseBundle.taskQueue,
-                jobMetadataStore = baseBundle.jobMetadataStore,
-                runHistoryStore = runStore,
-                workerRegistry = baseBundle.workerRegistry,
-                outboxStore = baseBundle.outboxStore
-            )
+            return baseBundle.copy(runHistoryStore = PostgresRunHistoryStore(dataSource))
         }
 
         return baseBundle
@@ -158,59 +108,20 @@ object StorageFactory {
             val pgUser = System.getenv("POSTGRES_USER") ?: "postgres"
             val pgPass = System.getenv("POSTGRES_PASSWORD") ?: "postgres"
             val maxPool = System.getenv("POSTGRES_MAX_POOL_SIZE")?.toIntOrNull() ?: 10
-            logger.info("Coordinator: Attaching scalable PostgreSQL JobMetadataStore at $pgUrl")
+            logger.info("Coordinator: using PostgreSQL task history and outbox at $pgUrl")
 
             val ds = PostgresDataSourceFactory.createDataSource(pgUrl, pgUser, pgPass, maxPoolSize = maxPool, poolName = "CoordinatorPostgresPool")
             initializePostgresCloudTaskSchema(ds)
-            val jobStore = PostgresJobMetadataStore(ds)
-            val runStore = PostgresRunHistoryStore(ds)
-            val outboxStore = PostgresOutboxStore(ds)
-            val queueStore = PostgresQueueStore(ds)
-            val taskStore = PostgresTaskStore(ds)
-
-            val composite = CompositeSchedulerStorage(
-                jobMetadataStore = jobStore,
-                runHistoryStore = runStore,
-                workerRegistry = baseBundle.workerRegistry,
-                queueStore = queueStore,
-                taskStore = taskStore
-            )
-            return StorageBundle(
-                storage = composite,
-                leaseStore = baseBundle.leaseStore,
-                taskQueue = baseBundle.taskQueue,
-                jobMetadataStore = jobStore,
-                runHistoryStore = runStore,
-                workerRegistry = baseBundle.workerRegistry,
-                outboxStore = outboxStore
-            )
-        }
-
-        val metadataDbPath = System.getenv("METADATA_SQLITE_PATH")
-            ?: System.getenv("METADATA_DB_PATH")
-
-        if (!metadataDbPath.isNullOrBlank()) {
-            logger.info("Coordinator: Attaching dedicated SQLite JobMetadataStore at $metadataDbPath")
-            val jobStore = SqliteJobMetadataStore(metadataDbPath)
-            val composite = CompositeSchedulerStorage(
-                jobMetadataStore = jobStore,
-                runHistoryStore = baseBundle.runHistoryStore,
-                workerRegistry = baseBundle.workerRegistry
-            )
-            return StorageBundle(
-                storage = composite,
-                leaseStore = baseBundle.leaseStore,
-                taskQueue = baseBundle.taskQueue,
-                jobMetadataStore = jobStore,
-                runHistoryStore = baseBundle.runHistoryStore,
-                workerRegistry = baseBundle.workerRegistry
+            return baseBundle.copy(
+                runHistoryStore = PostgresRunHistoryStore(ds),
+                outboxStore = PostgresOutboxStore(ds)
             )
         }
 
         return baseBundle
     }
 
-    fun createFromEnv(): StorageBundle {
+    private fun createFromEnv(): StorageBundle {
         val redisHost = System.getenv("REDIS_HOST")
         if (!redisHost.isNullOrBlank()) {
             val redisPort = System.getenv("REDIS_PORT")?.toIntOrNull() ?: 6379
@@ -220,10 +131,7 @@ object StorageFactory {
             return StorageBundle(
                 storage = redisStorage,
                 leaseStore = redisStorage,
-                taskQueue = redisStorage,
-                jobMetadataStore = redisStorage,
-                runHistoryStore = redisStorage,
-                workerRegistry = redisStorage
+                taskQueue = redisStorage
             )
         }
 
@@ -238,10 +146,7 @@ object StorageFactory {
             return StorageBundle(
                 storage = sqliteStorage,
                 leaseStore = InMemoryLeaseStore(),
-                taskQueue = InMemoryTaskQueue(),
-                jobMetadataStore = sqliteStorage,
-                runHistoryStore = sqliteStorage,
-                workerRegistry = sqliteStorage
+                taskQueue = InMemoryTaskQueue()
             )
         }
 
@@ -250,10 +155,7 @@ object StorageFactory {
         return StorageBundle(
             storage = inMemory,
             leaseStore = InMemoryLeaseStore(),
-            taskQueue = InMemoryTaskQueue(),
-            jobMetadataStore = inMemory,
-            runHistoryStore = inMemory,
-            workerRegistry = inMemory
+            taskQueue = InMemoryTaskQueue()
         )
     }
 }

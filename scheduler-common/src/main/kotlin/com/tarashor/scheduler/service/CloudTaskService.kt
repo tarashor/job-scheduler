@@ -1,7 +1,6 @@
 package com.tarashor.scheduler.service
 
 import com.tarashor.scheduler.core.model.*
-import com.tarashor.scheduler.core.ratelimit.QueueRateLimiterRegistry
 import com.tarashor.scheduler.queue.TaskQueue
 import com.tarashor.scheduler.storage.OutboxStore
 import com.tarashor.scheduler.storage.QueueStore
@@ -46,7 +45,6 @@ class DefaultCloudTaskService(
     private val runHistoryStore: RunHistoryStore,
     private val outboxStore: OutboxStore,
     private val taskQueue: TaskQueue,
-    private val rateLimiterRegistry: QueueRateLimiterRegistry = QueueRateLimiterRegistry(),
     private val taskSeriesStore: TaskSeriesStore? = null
 ) : CloudTaskService {
     private val logger = LoggerFactory.getLogger(DefaultCloudTaskService::class.java)

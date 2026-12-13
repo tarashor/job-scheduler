@@ -21,13 +21,12 @@ interface TaskQueue {
     suspend fun enqueueSeriesRun(event: OutboxEvent) = enqueue(event.taskInstance)
     suspend fun rescheduleSeriesRun(task: TaskInstance) = enqueue(task)
     suspend fun cancelSeriesRun(task: TaskInstance) = Unit
-    suspend fun poll(lookaheadMs: Long = 0L, maxWaitMs: Long = 1000L, urgentOnly: Boolean = false): TaskInstance?
+    suspend fun poll(maxWaitMs: Long = 1000L, urgentOnly: Boolean = false): TaskInstance?
     /** A claimed task is removed only after its state transition is durable. */
     suspend fun ack(task: TaskInstance): Boolean = true
     /** Requeues claims whose workers disappeared before acknowledging them. */
     suspend fun reapExpired(limit: Int = 100): Int = 0
     suspend fun requeueWithBackoff(task: TaskInstance, reason: String): TaskInstance
-    suspend fun sendToDlq(task: TaskInstance, reason: String): DeadLetterEntry
     suspend fun getDlqEntries(): List<DeadLetterEntry>
     suspend fun retryDlqEntry(dlqEntryId: String): TaskInstance?
     suspend fun queueSize(): Int
@@ -49,8 +48,8 @@ internal class DispatchOrder {
 }
 
 class InMemoryTaskQueue(
-    val numShards: Int = 16,
-    val claimLeaseMs: Long = 60_000L
+    private val numShards: Int = 16,
+    private val claimLeaseMs: Long = 60_000L
 ) : TaskQueue {
     private val logger = LoggerFactory.getLogger(InMemoryTaskQueue::class.java)
 
@@ -112,11 +111,10 @@ class InMemoryTaskQueue(
         }
     }
 
-    override suspend fun poll(lookaheadMs: Long, maxWaitMs: Long, urgentOnly: Boolean): TaskInstance? {
+    override suspend fun poll(maxWaitMs: Long, urgentOnly: Boolean): TaskInstance? {
         val deadline = System.currentTimeMillis() + maxWaitMs
         while (System.currentTimeMillis() <= deadline) {
             val now = System.currentTimeMillis()
-            val threshold = now + lookaheadMs
 
             val startIdx = (roundRobinIndex.getAndIncrement() and 0x7FFFFFFF) % numShards
             for (priority in dispatchOrder.next(urgentOnly)) {
@@ -124,7 +122,7 @@ class InMemoryTaskQueue(
                     val shard = shards[(startIdx + i) % numShards]
                     val taskToRun = shard.mutex.withLock {
                         val queue = shard.readyQueues.getValue(priority)
-                        if ((queue.peek()?.scheduledAtEpochMs ?: Long.MAX_VALUE) <= threshold) queue.poll() else null
+                        if ((queue.peek()?.scheduledAtEpochMs ?: Long.MAX_VALUE) <= now) queue.poll() else null
                     }
                     if (taskToRun != null) {
                         val claimed = taskToRun.copy(claimToken = UUID.randomUUID().toString())
@@ -189,7 +187,7 @@ class InMemoryTaskQueue(
         return retryingTask
     }
 
-    override suspend fun sendToDlq(task: TaskInstance, reason: String): DeadLetterEntry {
+    private fun sendToDlq(task: TaskInstance, reason: String) {
         val entry = DeadLetterEntry(
             id = UUID.randomUUID().toString(),
             taskInstance = task.copy(status = TaskStatus.DEAD_LETTER, error = reason),
@@ -198,7 +196,6 @@ class InMemoryTaskQueue(
         )
         dlq[entry.id] = entry
         logger.error("Task '${task.taskInstanceId}' placed in DLQ. ID=${entry.id}, Reason: $reason")
-        return entry
     }
 
     override suspend fun getDlqEntries(): List<DeadLetterEntry> {

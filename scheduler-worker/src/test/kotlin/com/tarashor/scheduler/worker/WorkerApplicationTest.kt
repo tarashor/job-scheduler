@@ -41,6 +41,7 @@ class WorkerApplicationTest {
             capacity = 2,
             taskQueue = queue,
             workerRegistry = InMemorySchedulerStorage(),
+            runHistoryStore = InMemorySchedulerStorage(),
             urgentReservedSlots = 1,
             taskRunner = object : TaskRunner {
                 override suspend fun execute(instance: TaskInstance, timeoutMs: Long): TaskExecutionResult {

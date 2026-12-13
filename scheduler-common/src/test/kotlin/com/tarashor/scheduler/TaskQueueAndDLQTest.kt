@@ -33,19 +33,17 @@ class TaskQueueAndDLQTest {
         val now = System.currentTimeMillis()
 
         val task1 = TaskInstance(
-            taskInstanceId = "task-1",
+            executionId = "task-1",
             runId = "run-1",
             jobId = "job-1",
-            taskId = "t1",
             action = TaskAction.Shell("echo 1"),
             scheduledAtEpochMs = now + 100
         )
 
         val task2 = TaskInstance(
-            taskInstanceId = "task-2",
+            executionId = "task-2",
             runId = "run-1",
             jobId = "job-1",
-            taskId = "t2",
             action = TaskAction.Shell("echo 2"),
             scheduledAtEpochMs = now - 50 // Ready earlier
         )
@@ -64,10 +62,9 @@ class TaskQueueAndDLQTest {
         val now = System.currentTimeMillis()
 
         val task = TaskInstance(
-            taskInstanceId = "flaky-task-1",
+            executionId = "flaky-task-1",
             runId = "run-1",
             jobId = "job-1",
-            taskId = "t-flaky",
             attempt = 1,
             maxRetries = 2,
             action = TaskAction.Shell("exit 1"),
@@ -101,10 +98,9 @@ class TaskQueueAndDLQTest {
     fun `unacknowledged claim is requeued after lease expiry`() = runBlocking {
         val queue = InMemoryTaskQueue(claimLeaseMs = 1)
         val task = TaskInstance(
-            taskInstanceId = "crash-task",
+            executionId = "crash-task",
             runId = "run-crash",
             jobId = "job-crash",
-            taskId = "task-crash",
             action = TaskAction.Simulate(durationMs = 1),
             scheduledAtEpochMs = System.currentTimeMillis()
         )
@@ -124,10 +120,9 @@ class TaskQueueAndDLQTest {
     fun `stale claim cannot acknowledge a newer claim`() = runBlocking {
         val queue = InMemoryTaskQueue(claimLeaseMs = 1)
         val task = TaskInstance(
-            taskInstanceId = "stale-claim-task",
+            executionId = "stale-claim-task",
             runId = "run-stale",
             jobId = "job-stale",
-            taskId = "task-stale",
             action = TaskAction.Simulate(durationMs = 1),
             scheduledAtEpochMs = System.currentTimeMillis()
         )

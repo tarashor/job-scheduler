@@ -16,8 +16,6 @@ interface TaskRunner {
     suspend fun execute(instance: TaskInstance, timeoutMs: Long): TaskExecutionResult
 }
 
-typealias JobRunner = TaskRunner
-
 class DefaultTaskRunner(private val mockTargetUrl: String? = null) : TaskRunner {
     private val logger = LoggerFactory.getLogger(DefaultTaskRunner::class.java)
     private val httpClient: HttpClient = HttpClient.newBuilder()

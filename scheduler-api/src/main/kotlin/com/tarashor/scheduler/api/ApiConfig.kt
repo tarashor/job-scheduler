@@ -2,7 +2,12 @@ package com.tarashor.scheduler.api
 
 import com.tarashor.scheduler.cluster.LeaseStore
 import com.tarashor.scheduler.queue.TaskQueue
-import com.tarashor.scheduler.storage.*
+import com.tarashor.scheduler.service.CloudTaskService
+import com.tarashor.scheduler.service.DefaultCloudTaskService
+import com.tarashor.scheduler.storage.RunHistoryStore
+import com.tarashor.scheduler.storage.StorageBundle
+import com.tarashor.scheduler.storage.StorageFactory
+import com.tarashor.scheduler.storage.WorkerRegistry
 import kotlinx.serialization.json.Json
 import org.springframework.context.annotation.Bean
 import org.springframework.context.annotation.Configuration
@@ -19,9 +24,6 @@ class ApiConfig : WebMvcConfigurer {
     }
 
     @Bean
-    fun jobMetadataStore(): JobMetadataStore = storageBundle.jobMetadataStore
-
-    @Bean
     fun runHistoryStore(): RunHistoryStore = storageBundle.runHistoryStore
 
     @Bean
@@ -34,21 +36,17 @@ class ApiConfig : WebMvcConfigurer {
     fun leaseStore(): LeaseStore = storageBundle.leaseStore
 
     @Bean
-    fun schedulerStorage(): SchedulerStorage = storageBundle.storage
-
-    @Bean
     fun cloudTaskService(
-        schedulerStorage: SchedulerStorage,
+        runHistoryStore: RunHistoryStore,
         taskQueue: TaskQueue
-    ): com.tarashor.scheduler.service.CloudTaskService = com.tarashor.scheduler.service.DefaultCloudTaskService(
-        queueStore = schedulerStorage,
-        taskStore = schedulerStorage,
-        runHistoryStore = schedulerStorage,
-        outboxStore = schedulerStorage,
+    ): CloudTaskService = DefaultCloudTaskService(
+        queueStore = storageBundle.storage,
+        taskStore = storageBundle.storage,
+        runHistoryStore = runHistoryStore,
+        outboxStore = storageBundle.storage,
         taskQueue = taskQueue,
         taskSeriesStore = storageBundle.taskSeriesStore
     )
-
 
     override fun configureMessageConverters(converters: MutableList<HttpMessageConverter<*>>) {
         val json = Json {

@@ -16,7 +16,6 @@ import kotlin.test.assertTrue
 class PostgresStoresTest {
 
     private lateinit var dataSource: HikariDataSource
-    private lateinit var jobStore: PostgresJobMetadataStore
     private lateinit var runStore: PostgresRunHistoryStore
     private lateinit var outboxStore: PostgresOutboxStore
     private lateinit var queueStore: PostgresQueueStore
@@ -28,7 +27,6 @@ class PostgresStoresTest {
     fun setup() {
         dataSource = PostgresDataSourceFactory.createDataSource(testJdbcUrl)
         initializePostgresCloudTaskSchema(dataSource)
-        jobStore = PostgresJobMetadataStore(dataSource)
         runStore = PostgresRunHistoryStore(dataSource)
         outboxStore = PostgresOutboxStore(dataSource)
         queueStore = PostgresQueueStore(dataSource)
@@ -61,64 +59,11 @@ class PostgresStoresTest {
     }
 
     @Test
-    fun `test job metadata store CRUD and conflict upsert`() {
-        val job = JobSpec(
-            jobId = "job-pg-1",
-            name = "Test Postgres Job",
-            schedule = ScheduleSpec.Cron("0 0 * * *"),
-            action = JobAction.Shell("echo test")
-        )
-
-        jobStore.saveJob(job)
-
-        val retrieved = jobStore.getJob("job-pg-1")
-        assertNotNull(retrieved)
-        assertEquals("Test Postgres Job", retrieved.name)
-        assertEquals("0 0 * * *", (retrieved.schedule as ScheduleSpec.Cron).cronExpression)
-
-        // Upsert test
-        val updated = job.copy(name = "Updated Postgres Job")
-        jobStore.saveJob(updated)
-
-        val retrievedUpdated = jobStore.getJob("job-pg-1")
-        assertNotNull(retrievedUpdated)
-        assertEquals("Updated Postgres Job", retrievedUpdated.name)
-
-        // List
-        val all = jobStore.listJobs()
-        assertEquals(1, all.size)
-
-        // Delete
-        val deleted = jobStore.deleteJob("job-pg-1")
-        assertTrue(deleted)
-        assertNull(jobStore.getJob("job-pg-1"))
-    }
-
-    @Test
-    fun `test run history store and task instances`() {
-        val run = JobRun(
-            runId = "run-pg-1",
-            jobId = "job-pg-1",
-            status = JobStatus.RUNNING,
-            triggeredAtEpochMs = System.currentTimeMillis()
-        )
-        runStore.saveRun(run)
-
-        val fetchedRun = runStore.getRun("run-pg-1")
-        assertNotNull(fetchedRun)
-        assertEquals(JobStatus.RUNNING, fetchedRun.status)
-
-        // Update run status
-        val completedRun = run.copy(status = JobStatus.COMPLETED)
-        runStore.saveRun(completedRun)
-        assertEquals(JobStatus.COMPLETED, runStore.getRun("run-pg-1")?.status)
-
-        // Task instance
+    fun `run history tracks active task instances`() {
         val task = TaskInstance(
-            taskInstanceId = "ti-pg-1",
+            executionId = "ti-pg-1",
             runId = "run-pg-1",
             jobId = "job-pg-1",
-            taskId = "task-1",
             status = TaskStatus.RUNNING,
             action = TaskAction.Shell("echo task"),
             scheduledAtEpochMs = System.currentTimeMillis()
@@ -129,24 +74,22 @@ class PostgresStoresTest {
         assertEquals(1, active.size)
         assertEquals("ti-pg-1", active[0].taskInstanceId)
 
-        val runTasks = runStore.getTaskInstancesForRun("run-pg-1")
-        assertEquals(1, runTasks.size)
+        assertEquals(task, runStore.getTaskInstance(task.taskInstanceId))
     }
 
     @Test
     fun `test outbox store transactional lifecycle`() {
         val task = TaskInstance(
-            taskInstanceId = "ti-pg-outbox",
+            executionId = "ti-pg-outbox",
             runId = "run-pg-1",
             jobId = "job-pg-1",
-            taskId = "task-1",
             action = TaskAction.Shell("echo task"),
             scheduledAtEpochMs = System.currentTimeMillis()
         )
         val event = OutboxEvent(
             eventId = "evt-pg-1",
             aggregateId = "run-pg-1",
-            taskInstance = task
+            jobExecution = task
         )
         outboxStore.saveOutboxEvent(event)
 

@@ -17,7 +17,7 @@ class CoordinatorService(
     fun onApplicationReady() {
         logger.info("Starting Scheduler Coordinator [${coordinator.coordinatorId}]...")
         coordinator.start()
-        logger.info("Coordinator [${coordinator.coordinatorId}] started successfully and awaiting leadership.")
+        logger.info("Coordinator [${coordinator.coordinatorId}] started.")
     }
 
     @PreDestroy

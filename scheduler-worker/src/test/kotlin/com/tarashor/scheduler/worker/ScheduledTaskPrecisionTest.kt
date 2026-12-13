@@ -43,8 +43,8 @@ class ScheduledTaskPrecisionTest {
         val queue = InMemoryTaskQueue()
         val firstPollFinished = CompletableDeferred<Unit>()
         val observedQueue = object : TaskQueue by queue {
-            override suspend fun poll(lookaheadMs: Long, maxWaitMs: Long, urgentOnly: Boolean): TaskInstance? {
-                return queue.poll(lookaheadMs, maxWaitMs, urgentOnly).also { firstPollFinished.complete(Unit) }
+            override suspend fun poll(maxWaitMs: Long, urgentOnly: Boolean): TaskInstance? {
+                return queue.poll(maxWaitMs, urgentOnly).also { firstPollFinished.complete(Unit) }
             }
         }
         val starts = Channel<ActionStart>(Channel.UNLIMITED)
@@ -68,6 +68,7 @@ class ScheduledTaskPrecisionTest {
             capacity = capacity,
             taskQueue = queue,
             workerRegistry = InMemorySchedulerStorage(),
+            runHistoryStore = InMemorySchedulerStorage(),
             taskRunner = object : TaskRunner {
                 override suspend fun execute(instance: TaskInstance, timeoutMs: Long): TaskExecutionResult {
                     starts.send(ActionStart(instance.executionId, System.currentTimeMillis()))

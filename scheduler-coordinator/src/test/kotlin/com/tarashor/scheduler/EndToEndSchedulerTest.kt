@@ -2,6 +2,7 @@ package com.tarashor.scheduler
 
 import com.tarashor.scheduler.cluster.InMemoryLeaseStore
 import com.tarashor.scheduler.coordinator.SchedulerCoordinator
+import com.tarashor.scheduler.coordinator.service.DefaultWorkerReconciliationService
 import com.tarashor.scheduler.core.model.*
 import com.tarashor.scheduler.queue.InMemoryTaskQueue
 import com.tarashor.scheduler.service.DefaultCloudTaskService
@@ -25,7 +26,8 @@ class EndToEndSchedulerTest {
         val coordinator = SchedulerCoordinator(
             coordinatorId = "master-test",
             leaseStore = leaseStore,
-            storage = storage,
+            outboxStore = storage,
+            reconciliationService = DefaultWorkerReconciliationService(storage, storage, taskQueue),
             taskQueue = taskQueue,
             tickIntervalMs = 200
         )
@@ -35,17 +37,11 @@ class EndToEndSchedulerTest {
             workerId = "worker-1",
             capacity = 2,
             taskQueue = taskQueue,
-            storage = storage,
-            heartbeatIntervalMs = 500,
-            onTaskCompleted = { task, result ->
-                coordinator.handleTaskCompletion(task, result)
-            }
+            workerRegistry = storage,
+            runHistoryStore = storage,
+            heartbeatIntervalMs = 500
         )
         worker.start()
-
-        // Wait for leader election and worker registration
-        delay(1000)
-        assertTrue(coordinator.isLeader())
 
         val service = DefaultCloudTaskService(storage, storage, storage, storage, taskQueue)
         val task = TaskSpec(target = TaskTarget.Simulate(durationMs = 10))
@@ -79,10 +75,9 @@ class EndToEndSchedulerTest {
         storage.upsertWorker(deadWorkerInfo)
 
         val stuckTask = TaskInstance(
-            taskInstanceId = "run-x-task-1-1",
+            executionId = "run-x-task-1-1",
             runId = "run-x",
             jobId = "job-x",
-            taskId = "task-1",
             status = TaskStatus.RUNNING,
             assignedWorkerId = "crashed-worker",
             action = TaskAction.Shell("sleep 10"),
@@ -93,7 +88,8 @@ class EndToEndSchedulerTest {
         val coordinator = SchedulerCoordinator(
             coordinatorId = "master-reaper",
             leaseStore = leaseStore,
-            storage = storage,
+            outboxStore = storage,
+            reconciliationService = DefaultWorkerReconciliationService(storage, storage, taskQueue),
             taskQueue = taskQueue,
             tickIntervalMs = 200,
             workerHeartbeatTimeoutMs = 1000 // Short heartbeat timeout for test
@@ -126,13 +122,8 @@ class EndToEndSchedulerTest {
 
     @Test
     fun `test Database-per-Microservice decoupled orchestration`() = runBlocking {
-        // 1. API owns its isolated JobMetadataStore (job specs only)
-        val apiMetadataStore = InMemoryJobMetadataStore()
-
-        // 2. History service owns its isolated RunHistoryStore (runs and execution logs)
         val historyStore = InMemoryRunHistoryStore()
 
-        // 3. Coordinator/Queue layer owns LeaseStore, WorkerRegistry, and TaskQueue
         val leaseStore = InMemoryLeaseStore()
         val workerRegistry = InMemoryWorkerRegistry()
         val taskQueue = InMemoryTaskQueue()
@@ -140,30 +131,22 @@ class EndToEndSchedulerTest {
         val coordinator = SchedulerCoordinator(
             coordinatorId = "coord-decoupled",
             leaseStore = leaseStore,
-            jobMetadataStore = apiMetadataStore,
-            runHistoryStore = historyStore,
-            workerRegistry = workerRegistry,
+            outboxStore = InMemoryOutboxStore(),
+            reconciliationService = DefaultWorkerReconciliationService(workerRegistry, historyStore, taskQueue),
             taskQueue = taskQueue,
             tickIntervalMs = 200
         )
         coordinator.start()
 
-        // 4. Worker is Stateless: only has taskQueue, workerRegistry, and historyStore (NO access to apiMetadataStore!)
         val statelessWorker = WorkerNode(
             workerId = "stateless-worker-1",
             capacity = 2,
             taskQueue = taskQueue,
             workerRegistry = workerRegistry,
             runHistoryStore = historyStore,
-            heartbeatIntervalMs = 300,
-            onTaskCompleted = { task, result ->
-                coordinator.handleTaskCompletion(task, result)
-            }
+            heartbeatIntervalMs = 300
         )
         statelessWorker.start()
-
-        delay(600)
-        assertTrue(coordinator.isLeader())
 
         val cloudStorage = InMemorySchedulerStorage()
         val service = DefaultCloudTaskService(cloudStorage, cloudStorage, historyStore, cloudStorage, taskQueue)
@@ -177,28 +160,5 @@ class EndToEndSchedulerTest {
 
         statelessWorker.stop()
         coordinator.stop()
-    }
-
-    @Test
-    fun `stored legacy jobs do not start`() = runBlocking {
-        val storage = InMemorySchedulerStorage()
-        val taskQueue = InMemoryTaskQueue()
-        val coordinator = SchedulerCoordinator(
-            coordinatorId = "retired-schedules",
-            leaseStore = InMemoryLeaseStore(),
-            storage = storage,
-            taskQueue = taskQueue,
-            tickIntervalMs = 50
-        )
-        storage.saveJob(JobSpec(jobId = "historic", name = "Historical batch job"))
-        coordinator.start()
-        try {
-            delay(300)
-            assertEquals(0, taskQueue.queueSize())
-            assertEquals(emptyList(), storage.listRuns())
-            assertNotNull(storage.getJob("historic"))
-        } finally {
-            coordinator.stop()
-        }
     }
 }

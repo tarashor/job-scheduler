@@ -5,14 +5,12 @@ package com.tarashor.scheduler.storage
  * to its dedicated microservice store.
  */
 class CompositeSchedulerStorage(
-    val jobMetadataStore: JobMetadataStore,
-    val runHistoryStore: RunHistoryStore,
-    val workerRegistry: WorkerRegistry,
-    val outboxStore: OutboxStore = InMemoryOutboxStore(),
-    val queueStore: QueueStore = InMemoryQueueStore(),
-    val taskStore: TaskStore = InMemoryTaskStore()
+    runHistoryStore: RunHistoryStore,
+    workerRegistry: WorkerRegistry,
+    outboxStore: OutboxStore = InMemoryOutboxStore(),
+    queueStore: QueueStore = InMemoryQueueStore(),
+    taskStore: TaskStore = InMemoryTaskStore()
 ) : SchedulerStorage,
-    JobMetadataStore by jobMetadataStore,
     RunHistoryStore by runHistoryStore,
     WorkerRegistry by workerRegistry,
     OutboxStore by outboxStore,

@@ -2,6 +2,7 @@ package com.tarashor.scheduler
 
 import com.tarashor.scheduler.cluster.InMemoryLeaseStore
 import com.tarashor.scheduler.coordinator.SchedulerCoordinator
+import com.tarashor.scheduler.coordinator.service.DefaultWorkerReconciliationService
 import com.tarashor.scheduler.core.model.*
 import com.tarashor.scheduler.queue.InMemoryTaskQueue
 import com.tarashor.scheduler.storage.InMemorySchedulerStorage
@@ -12,7 +13,6 @@ import kotlinx.coroutines.runBlocking
 import org.junit.jupiter.api.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
-import kotlin.test.assertTrue
 
 class StatelessCoordinatorTest {
 
@@ -26,33 +26,30 @@ class StatelessCoordinatorTest {
         val coordPod1 = SchedulerCoordinator(
             coordinatorId = "coord-pod-1",
             leaseStore = sharedLeaseStore,
-            storage = sharedStorage,
+            outboxStore = sharedStorage,
+            reconciliationService = DefaultWorkerReconciliationService(sharedStorage, sharedStorage, sharedTaskQueue),
             taskQueue = sharedTaskQueue,
-            tickIntervalMs = 100,
-            statelessActiveActive = true
+            tickIntervalMs = 100
         )
         val coordPod2 = SchedulerCoordinator(
             coordinatorId = "coord-pod-2",
             leaseStore = sharedLeaseStore,
-            storage = sharedStorage,
+            outboxStore = sharedStorage,
+            reconciliationService = DefaultWorkerReconciliationService(sharedStorage, sharedStorage, sharedTaskQueue),
             taskQueue = sharedTaskQueue,
-            tickIntervalMs = 100,
-            statelessActiveActive = true
+            tickIntervalMs = 100
         )
 
         coordPod1.start()
         coordPod2.start()
-
-        // Both pods are active peers simultaneously
-        assertTrue(coordPod1.isLeader(), "Pod 1 should be active")
-        assertTrue(coordPod2.isLeader(), "Pod 2 should be active")
 
         // 2. Launch a stateless worker
         val worker = WorkerNode(
             workerId = "stateless-worker-test",
             capacity = 4,
             taskQueue = sharedTaskQueue,
-            storage = sharedStorage,
+            workerRegistry = sharedStorage,
+            runHistoryStore = sharedStorage,
             heartbeatIntervalMs = 500
         )
         worker.start()
@@ -85,18 +82,18 @@ class StatelessCoordinatorTest {
         val pod1 = SchedulerCoordinator(
             coordinatorId = "pod-1",
             leaseStore = sharedLeaseStore,
-            storage = sharedStorage,
+            outboxStore = sharedStorage,
+            reconciliationService = DefaultWorkerReconciliationService(sharedStorage, sharedStorage, sharedTaskQueue),
             taskQueue = sharedTaskQueue,
-            tickIntervalMs = 100,
-            statelessActiveActive = true
+            tickIntervalMs = 100
         )
         val pod2 = SchedulerCoordinator(
             coordinatorId = "pod-2",
             leaseStore = sharedLeaseStore,
-            storage = sharedStorage,
+            outboxStore = sharedStorage,
+            reconciliationService = DefaultWorkerReconciliationService(sharedStorage, sharedStorage, sharedTaskQueue),
             taskQueue = sharedTaskQueue,
-            tickIntervalMs = 100,
-            statelessActiveActive = true
+            tickIntervalMs = 100
         )
 
         pod1.start()

@@ -4,14 +4,11 @@ import com.tarashor.scheduler.api.dto.ClusterHealthResponse
 import com.tarashor.scheduler.cluster.LeaseStore
 import com.tarashor.scheduler.core.model.*
 import com.tarashor.scheduler.queue.TaskQueue
-import com.tarashor.scheduler.storage.SchedulerStorage
+import com.tarashor.scheduler.storage.RunHistoryStore
+import com.tarashor.scheduler.storage.WorkerRegistry
 import kotlinx.coroutines.runBlocking
 import org.springframework.http.ResponseEntity
 import org.springframework.web.bind.annotation.*
-
-// Backward-compatible typealiases for callers importing from api package
-typealias ClusterHealthResponse = com.tarashor.scheduler.api.dto.ClusterHealthResponse
-typealias EnrichedJobRun = com.tarashor.scheduler.api.dto.EnrichedJobRun
 
 /**
  * REST API Gateway Controller.
@@ -22,7 +19,8 @@ typealias EnrichedJobRun = com.tarashor.scheduler.api.dto.EnrichedJobRun
 @RestController
 @RequestMapping("/api")
 class ApiController(
-    private val storage: SchedulerStorage,
+    private val workerRegistry: WorkerRegistry,
+    private val runHistoryStore: RunHistoryStore,
     private val taskQueue: TaskQueue,
     private val leaseStore: LeaseStore
 ) {
@@ -40,7 +38,7 @@ class ApiController(
     }
 
     @GetMapping("/workers")
-    fun listWorkers(): List<WorkerInfo> = storage.listWorkers()
+    fun listWorkers(): List<WorkerInfo> = workerRegistry.listWorkers()
 
     @GetMapping("/dlq")
     fun getDlq(): List<DeadLetterEntry> = runBlocking { taskQueue.getDlqEntries() }
@@ -48,7 +46,7 @@ class ApiController(
     @PostMapping("/dlq/{id}/retry")
     fun retryDlq(@PathVariable id: String): ResponseEntity<TaskInstance> = runBlocking {
         val retried = taskQueue.retryDlqEntry(id) ?: return@runBlocking ResponseEntity.notFound().build()
-        storage.saveTaskInstance(retried)
+        runHistoryStore.saveTaskInstance(retried)
         ResponseEntity.ok(retried)
     }
 

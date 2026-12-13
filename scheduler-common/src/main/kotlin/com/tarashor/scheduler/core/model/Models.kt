@@ -6,25 +6,6 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonNames
 
 @Serializable
-sealed interface ScheduleSpec {
-    @Serializable
-    @SerialName("OneOff")
-    data class OneOff(val timestampEpochMs: Long) : ScheduleSpec
-
-    @Serializable
-    @SerialName("Cron")
-    data class Cron(val cronExpression: String) : ScheduleSpec
-
-    @Serializable
-    @SerialName("Interval")
-    data class Interval(val intervalMs: Long) : ScheduleSpec
-
-    @Serializable
-    @SerialName("Immediate")
-    data object Immediate : ScheduleSpec
-}
-
-@Serializable
 sealed interface JobAction {
     @Serializable
     @SerialName("Shell")
@@ -57,20 +38,6 @@ sealed interface TaskAction {
 }
 
 @Serializable
-data class JobSpec(
-    val jobId: String,
-    val name: String,
-    val schedule: ScheduleSpec = ScheduleSpec.Immediate,
-    val action: JobAction = JobAction.Shell("echo 'Job executed'"),
-    val timeoutMs: Long = 30_000,
-    val maxRetries: Int = 3,
-    val backoffBaseMs: Long = 1_000,
-    val enabled: Boolean = true,
-    val createdAtEpochMs: Long = System.currentTimeMillis(),
-    val priority: TaskPriority = TaskPriority.NORMAL
-)
-
-@Serializable
 enum class TaskPriority { URGENT, NORMAL, BULK }
 
 @Serializable
@@ -87,18 +54,6 @@ enum class JobStatus {
 
 // Alias for backwards compatibility
 typealias TaskStatus = JobStatus
-
-@Serializable
-data class JobRun(
-    val runId: String,
-    val jobId: String,
-    val status: JobStatus = JobStatus.QUEUED,
-    val triggeredAtEpochMs: Long = System.currentTimeMillis(),
-    val startedAtEpochMs: Long? = null,
-    val completedAtEpochMs: Long? = null,
-    val triggerSource: String = "SCHEDULED",
-    val error: String? = null
-)
 
 @Serializable
 data class JobExecution(
@@ -124,47 +79,6 @@ data class JobExecution(
     // Compatibility accessors
     val taskInstanceId: String get() = executionId
     val taskId: String get() = jobId
-
-    constructor(
-        taskInstanceId: String,
-        runId: String = taskInstanceId,
-        jobId: String,
-        taskId: String = jobId,
-        status: JobStatus = JobStatus.QUEUED,
-        attempt: Int = 1,
-        maxRetries: Int = 3,
-        action: JobAction,
-        scheduledAtEpochMs: Long = System.currentTimeMillis(),
-        startedAtEpochMs: Long? = null,
-        completedAtEpochMs: Long? = null,
-        assignedWorkerId: String? = null,
-        fencingToken: Long = 0,
-        output: String? = null,
-        error: String? = null,
-        triggerSource: String = "SCHEDULED",
-        lastHeartbeatEpochMs: Long? = null,
-        claimToken: String? = null,
-        priority: TaskPriority = TaskPriority.NORMAL
-    ) : this(
-        executionId = taskInstanceId,
-        jobId = jobId,
-        runId = runId,
-        status = status,
-        attempt = attempt,
-        maxRetries = maxRetries,
-        action = action,
-        scheduledAtEpochMs = scheduledAtEpochMs,
-        startedAtEpochMs = startedAtEpochMs,
-        completedAtEpochMs = completedAtEpochMs,
-        assignedWorkerId = assignedWorkerId,
-        fencingToken = fencingToken,
-        output = output,
-        error = error,
-        triggerSource = triggerSource,
-        lastHeartbeatEpochMs = lastHeartbeatEpochMs,
-        claimToken = claimToken,
-        priority = priority
-    )
 }
 
 // Alias for backwards compatibility
@@ -189,9 +103,7 @@ data class WorkerInfo(
     val lastHeartbeatEpochMs: Long = System.currentTimeMillis(),
     val status: WorkerStatus = WorkerStatus.HEALTHY,
     val activeTaskIds: Set<String> = emptySet()
-) {
-    val activeExecutionIds: Set<String> get() = activeTaskIds
-}
+)
 
 @Serializable
 data class LeaderLease(
@@ -207,9 +119,7 @@ data class DeadLetterEntry(
     val taskInstance: JobExecution,
     val reason: String,
     val failedAtEpochMs: Long = System.currentTimeMillis()
-) {
-    val jobExecution: JobExecution get() = taskInstance
-}
+)
 
 @Serializable
 data class JobExecutionResult(
@@ -217,28 +127,10 @@ data class JobExecutionResult(
     val success: Boolean,
     val output: String? = null,
     val error: String? = null
-) {
-    val executionId: String get() = taskInstanceId
-}
+)
 
 // Alias for backwards compatibility
 typealias TaskExecutionResult = JobExecutionResult
-
-@Serializable
-data class HeartbeatRequest(
-    val workerId: String,
-    val currentLoad: Int,
-    val activeTaskIds: Set<String> = emptySet()
-) {
-    val activeExecutionIds: Set<String> get() = activeTaskIds
-}
-
-@Serializable
-data class HeartbeatResponse(
-    val acknowledged: Boolean,
-    val leaderId: String,
-    val fencingToken: Long
-)
 
 @Serializable
 enum class OutboxStatus {
@@ -260,25 +152,6 @@ data class OutboxEvent(
     val dispatchedAtEpochMs: Long? = null
 ) {
     val taskInstance: JobExecution get() = jobExecution
-
-    constructor(
-        eventId: String,
-        aggregateType: String = "JOB_EXECUTION",
-        aggregateId: String,
-        taskInstance: JobExecution,
-        status: OutboxStatus = OutboxStatus.PENDING,
-        createdAtEpochMs: Long = System.currentTimeMillis(),
-        dispatchedAtEpochMs: Long? = null,
-        @Suppress("UNUSED_PARAMETER") dummy: Unit = Unit
-    ) : this(
-        eventId = eventId,
-        aggregateType = aggregateType,
-        aggregateId = aggregateId,
-        jobExecution = taskInstance,
-        status = status,
-        createdAtEpochMs = createdAtEpochMs,
-        dispatchedAtEpochMs = dispatchedAtEpochMs
-    )
 }
 
 // =======================================================
@@ -359,12 +232,6 @@ fun TaskTarget.toJobAction(): JobAction = when (this) {
     is TaskTarget.Simulate -> JobAction.Simulate(durationMs, shouldFail, message)
 }
 
-fun JobAction.toTaskTarget(): TaskTarget = when (this) {
-    is JobAction.Http -> TaskTarget.HttpRequest(url, method, body, headers)
-    is JobAction.Shell -> TaskTarget.Shell(command)
-    is JobAction.Simulate -> TaskTarget.Simulate(durationMs, shouldFail, message)
-}
-
 @Serializable
 data class TaskSpec(
     val taskId: String = "",
@@ -391,7 +258,7 @@ data class TaskSpec(
     val jobId: String get() = queueId
     val action: JobAction get() = target.toJobAction()
 
-    fun toJobExecution(fencingToken: Long = 0L): JobExecution = JobExecution(
+    fun toJobExecution(): JobExecution = JobExecution(
         executionId = taskId,
         jobId = queueId,
         runId = taskId,
@@ -403,16 +270,12 @@ data class TaskSpec(
         startedAtEpochMs = dispatchedAtEpochMs,
         completedAtEpochMs = completedAtEpochMs,
         assignedWorkerId = assignedWorkerId,
-        fencingToken = fencingToken,
         output = responseOutput,
         error = lastError,
         triggerSource = "CLOUD_TASKS",
         priority = priority
     )
 }
-
-typealias CloudTask = TaskSpec
-typealias CloudTaskQueue = QueueSpec
 
 @Serializable
 data class TaskSeriesRequest(

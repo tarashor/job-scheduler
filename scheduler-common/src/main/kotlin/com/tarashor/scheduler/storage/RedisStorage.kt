@@ -23,8 +23,6 @@ class RedisStorage(private val pool: JedisPool) : SchedulerStorage, LeaseStore, 
     // Keys
     private val keyLeaderLease = "scheduler:lease:leader"
     private val keyFencingSeq = "scheduler:lease:fencing_seq"
-    private val keyJobs = "scheduler:jobs"
-    private val keyRuns = "scheduler:runs"
     private val keyTaskInstances = "scheduler:instances"
     private val keyWorkers = "scheduler:workers"
     private val numShards = 16
@@ -155,11 +153,10 @@ class RedisStorage(private val pool: JedisPool) : SchedulerStorage, LeaseStore, 
         logger.debug("Redis: Updated ready task '${task.taskInstanceId}' on shard '$shardKey'")
     }
 
-    override suspend fun poll(lookaheadMs: Long, maxWaitMs: Long, urgentOnly: Boolean): TaskInstance? = withContext(Dispatchers.IO) {
+    override suspend fun poll(maxWaitMs: Long, urgentOnly: Boolean): TaskInstance? = withContext(Dispatchers.IO) {
         val deadline = System.currentTimeMillis() + maxWaitMs
         while (System.currentTimeMillis() <= deadline) {
             val now = System.currentTimeMillis()
-            val threshold = now + lookaheadMs
             val startIdx = (queueRoundRobin.getAndIncrement() and 0x7FFFFFFF) % numShards
             val claimToken = UUID.randomUUID().toString()
             val readyKeys = dispatchOrder.next(urgentOnly).flatMap { priority ->
@@ -192,7 +189,7 @@ class RedisStorage(private val pool: JedisPool) : SchedulerStorage, LeaseStore, 
                     return nil
                     """.trimIndent(),
                     leaseKeys + readyKeys,
-                    listOf(threshold.toString(), (now + claimLeaseMs).toString(), claimToken)
+                    listOf(now.toString(), (now + claimLeaseMs).toString(), claimToken)
                 ) as? String
             }
             if (payload != null) {
@@ -274,7 +271,7 @@ class RedisStorage(private val pool: JedisPool) : SchedulerStorage, LeaseStore, 
         return@withContext retryingTask
     }
 
-    override suspend fun sendToDlq(task: TaskInstance, reason: String): DeadLetterEntry = withContext(Dispatchers.IO) {
+    private suspend fun sendToDlq(task: TaskInstance, reason: String): Unit = withContext(Dispatchers.IO) {
         val entry = DeadLetterEntry(
             id = UUID.randomUUID().toString(),
             taskInstance = task.copy(status = TaskStatus.DEAD_LETTER, error = reason),
@@ -284,7 +281,6 @@ class RedisStorage(private val pool: JedisPool) : SchedulerStorage, LeaseStore, 
         pool.resource.use { jedis ->
             jedis.hset(keyDlq, entry.id, json.encodeToString(entry))
         }
-        return@withContext entry
     }
 
     override suspend fun getDlqEntries(): List<DeadLetterEntry> = withContext(Dispatchers.IO) {
@@ -321,48 +317,6 @@ class RedisStorage(private val pool: JedisPool) : SchedulerStorage, LeaseStore, 
         pool.resource.use { it.hlen(keyDlq).toInt() }
     }
 
-    // --- SCHEDULER STORAGE (Metadata) ---
-    override fun saveJob(job: JobSpec) {
-        pool.resource.use { it.hset(keyJobs, job.jobId, json.encodeToString(job)) }
-    }
-
-    override fun getJob(jobId: String): JobSpec? {
-        pool.resource.use {
-            val raw = it.hget(keyJobs, jobId) ?: return null
-            return json.decodeFromString(raw)
-        }
-    }
-
-    override fun listJobs(): List<JobSpec> {
-        pool.resource.use {
-            return it.hgetAll(keyJobs).values.map { raw -> json.decodeFromString<JobSpec>(raw) }
-                .sortedByDescending { j -> j.createdAtEpochMs }
-        }
-    }
-
-    override fun deleteJob(jobId: String): Boolean {
-        pool.resource.use { return it.hdel(keyJobs, jobId) > 0 }
-    }
-
-    override fun saveRun(run: JobRun) {
-        pool.resource.use { it.hset(keyRuns, run.runId, json.encodeToString(run)) }
-    }
-
-    override fun getRun(runId: String): JobRun? {
-        pool.resource.use {
-            val raw = it.hget(keyRuns, runId) ?: return null
-            return json.decodeFromString(raw)
-        }
-    }
-
-    override fun listRuns(limit: Int): List<JobRun> {
-        pool.resource.use {
-            return it.hgetAll(keyRuns).values.map { raw -> json.decodeFromString<JobRun>(raw) }
-                .sortedByDescending { r -> r.triggeredAtEpochMs }
-                .take(limit)
-        }
-    }
-
     override fun saveTaskInstance(instance: TaskInstance) {
         pool.resource.use { it.hset(keyTaskInstances, instance.taskInstanceId, json.encodeToString(instance)) }
     }
@@ -371,15 +325,6 @@ class RedisStorage(private val pool: JedisPool) : SchedulerStorage, LeaseStore, 
         pool.resource.use {
             val raw = it.hget(keyTaskInstances, taskInstanceId) ?: return null
             return json.decodeFromString(raw)
-        }
-    }
-
-    override fun getTaskInstancesForRun(runId: String): List<TaskInstance> {
-        pool.resource.use {
-            return it.hgetAll(keyTaskInstances).values
-                .map { raw -> json.decodeFromString<TaskInstance>(raw) }
-                .filter { inst -> inst.runId == runId }
-                .sortedBy { inst -> inst.scheduledAtEpochMs }
         }
     }
 
@@ -442,7 +387,6 @@ class RedisStorage(private val pool: JedisPool) : SchedulerStorage, LeaseStore, 
     override fun getQueue(queueId: String): QueueSpec? = queueStore.getQueue(queueId)
     override fun listQueues(): List<QueueSpec> = queueStore.listQueues()
     override fun deleteQueue(queueId: String): Boolean = queueStore.deleteQueue(queueId)
-    override fun updateQueueState(queueId: String, state: QueueState): Boolean = queueStore.updateQueueState(queueId, state)
 
     override fun saveTask(task: TaskSpec) = taskStore.saveTask(task)
     override fun getTask(taskId: String): TaskSpec? = taskStore.getTask(taskId)

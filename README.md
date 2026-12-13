@@ -25,7 +25,7 @@
    - [Розподілений лідерський лізинг та Fencing Tokens (SET NX PX)](#розподілений-лідерський-лізинг-та-fencing-tokens-set-nx-px)
    - [Реєстр воркерів, Heartbeats та Reaper завислих вузлів](#реєстр-воркерів-heartbeats-та-reaper-завислих-вузлів)
    - [Dead Letter Queue (DLQ) та повторна обробка](#dead-letter-queue-dlq-та-повторна-обробка)
-   - [Token Bucket Rate Limiting та Concurrency Control](#token-bucket-rate-limiting-та-concurrency-control)
+   - [Керування паралельністю воркерів](#керування-паралельністю-воркерів)
 3. [Сховище метаданих та Transactional Outbox на PostgreSQL 16](#3-сховище-метаданих-та-transactional-outbox-на-postgresql-16)
    - [Вирішення проблеми Dual-Write через Transactional Outbox Pattern](#вирішення-проблеми-dual-write-через-transactional-outbox-pattern)
    - [Канонічна архітектура «Database-per-Microservice»](#канонічна-архітектура-database-per-microservice)
@@ -206,10 +206,10 @@ Redis 7
 - Redis зберігає `DeadLetterEntry` в хеші `scheduler:queue:dlq`. Запис містить дію, номер спроби, причину помилки й час збою.
 - `POST /api/dlq/{id}/retry` або кнопка **Retry** скидає номер спроби до `1` і повертає завдання в чергу з поточним часом старту.
 
-### Token Bucket Rate Limiting та Concurrency Control
+### Керування паралельністю воркерів
 
 - У Compose паралельність задає `WORKER_CAPACITY`, типово `4` слоти на репліку. `WORKER_URGENT_SLOTS` резервує частину слотів для `URGENT`, типово `0`. Спільні слоти беруть завдання всіх пріоритетів.
-- `QueueRateLimiterRegistry` і `QueueDispatchService` містять окрему реалізацію push-диспетчеризації з Token Bucket. Compose використовує pull-цикл воркерів, тому поля `rateLimits` у відповіді API мають значення для сумісності.
+- API зберігає й повертає поля `rateLimits` для сумісності. Паралельність виконання визначають слоти воркерів.
 - `Pause` і `Resume` оновлюють стан у каталозі черг. `Purge` видаляє записи очікуваних завдань із каталогу. Pull-цикл Compose працює окремо від цих операцій над каталогом.
 
 ---
@@ -290,11 +290,10 @@ erDiagram
 - **`TaskSeriesRequest`** — `seriesId`, шаблон `task`, кількість запусків `count` та `intervalMs`. **`TaskSeries`** повертає згенеровані запуски.
 - **`QueueStats`** — стан черги й лічильники за станами. Для агрегування сервіс бере до 1000 завдань черги.
 
-#### 2. Моделі черги виконання та історії (Batch/Cron сумісність)
+#### 2. Моделі черги виконання та історії
 
 - **`JobExecution`** (також `TaskInstance`) — поточний стан запуску зі спробою, пріоритетом, дією, запланованим часом, значенням `claimToken` та результатом. Для задач REST API `triggerSource` має значення `CLOUD_TASKS`.
 - Клас `PostgresTaskStore` поєднує `cloud_tasks` із відповідним `task_instances` для читання стану, часу старту та результату.
-- **`JobSpec`**, **`ScheduleSpec`** і **`JobRun`** описують історичні записи Cron/Batch. Координатор і поточний REST API працюють із разовими завданнями та серіями повторів.
 
 #### 3. Моделі кластерної координації та надійності
 
@@ -316,7 +315,6 @@ erDiagram
 | `OutboxEvent` | `scheduler:outbox` в адаптері Redis | `outbox_events` для серій | `outbox_events` | Мапа за ID | Опитування `PENDING`, підтвердження `DISPATCHED` |
 | `LeaderLease` і `WorkerInfo` | `scheduler:lease:leader` і `scheduler:workers` | — | Ліз у пам’яті, `workers` у SQLite | Ліз і мапа воркерів | TTL лізу й періодичні heartbeats |
 | `DeadLetterEntry` | Хеш `scheduler:queue:dlq` | — | Пам’ять процесу | Мапа за ID | Список і повторний запуск за ID запису |
-| Історичні `JobSpec` і `JobRun` | `scheduler:jobs` і `scheduler:runs` в адаптері Redis | `jobs` і `job_runs` | `jobs` і `job_runs` | Мапи за ID | Доступ через адаптери збереження |
 
 ---
 
@@ -374,25 +372,6 @@ CREATE TABLE IF NOT EXISTS outbox_events (
 );
 CREATE INDEX IF NOT EXISTS idx_outbox_events_status
     ON outbox_events(status, created_at ASC);
-
--- 5. Історичні записи JobSpec і JobRun
-CREATE TABLE IF NOT EXISTS jobs (
-    job_id VARCHAR(255) PRIMARY KEY,
-    name VARCHAR(255) NOT NULL,
-    json_data TEXT NOT NULL,
-    created_at BIGINT NOT NULL
-);
-CREATE INDEX IF NOT EXISTS idx_jobs_created_at ON jobs(created_at DESC);
-
-CREATE TABLE IF NOT EXISTS job_runs (
-    run_id VARCHAR(255) PRIMARY KEY,
-    job_id VARCHAR(255) NOT NULL,
-    status VARCHAR(50) NOT NULL,
-    triggered_at BIGINT NOT NULL,
-    json_data TEXT NOT NULL
-);
-CREATE INDEX IF NOT EXISTS idx_job_runs_job_id ON job_runs(job_id);
-CREATE INDEX IF NOT EXISTS idx_job_runs_triggered_at ON job_runs(triggered_at DESC);
 ```
 
 ---
@@ -611,7 +590,6 @@ job-scheduler/
 ├── scheduler-common/                      # Домен, прикладні сервіси та сховища
 │   └── src/main/kotlin/com/tarashor/scheduler/
 │       ├── core/model/Models.kt            # TaskSpec, TaskSeries, TaskInstance, QueueSpec
-│       ├── core/ratelimit/QueueRateLimiter.kt  # Окремий Token Bucket
 │       ├── queue/TaskQueue.kt              # Порт черги, пріоритети та InMemoryTaskQueue
 │       ├── service/CloudTaskService.kt     # Разові завдання, серії, Run Now та видалення
 │       ├── service/ExecutionCompletionService.kt  # Стан виконання й повтори
@@ -625,7 +603,6 @@ job-scheduler/
 │       ├── cluster/LeaderElector.kt
 │       ├── coordinator/SchedulerCoordinator.kt
 │       ├── coordinator/service/WorkerReconciliationService.kt
-│       ├── coordinator/service/QueueDispatchService.kt  # Окремий push-диспетчер
 │       └── outbox/TransactionalOutboxDispatcher.kt
 ├── scheduler-api/                         # REST API й веб-панель
 │   ├── src/main/kotlin/com/tarashor/scheduler/api/
@@ -637,8 +614,7 @@ job-scheduler/
     └── src/main/kotlin/com/tarashor/scheduler/worker/
         ├── WorkerConfig.kt                 # Місткість та резервні слоти
         ├── WorkerNode.kt                   # Pull-цикл, heartbeats і ACK
-        ├── TaskRunner.kt                   # HTTP, Shell і симуляція
-        └── HashedTimingWheel.kt             # Допоміжний локальний таймер
+        └── TaskRunner.kt                   # HTTP, Shell і симуляція
 ```
 
 ---
@@ -930,7 +906,6 @@ curl -fsS -X POST http://localhost:8080/api/mock/target \
 | **`ApiApplicationTest`** | REST-контракти черг, разових завдань, серій, стану кластера і mock-цілі. |
 | **`EndToEndSchedulerTest`** | Виконання повторів і відновлення завдань після зникнення воркера. |
 | **`TransactionalOutboxTest`** | Диспетчеризація подій і збереження Outbox між відкриттями SQLite-бази. |
-| **`QueueRateLimiterTest`** і **`QueueDispatchServiceTest`** | Окремі Token Bucket і push-диспетчер, які не входять до pull-циклу Compose. |
 | **`LeaderElectionTest`** | Ліз, взаємне виключення та перехід лідерства. |
 | **`WorkerApplicationTest`** | Зарезервований терміновий слот під час виконання фонового завдання. |
 | **`ScheduledTaskPrecisionTest`** | Початок дії в межах ±2 с від розкладу та регресія блокування слота майбутнім завданням. |
