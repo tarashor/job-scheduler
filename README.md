@@ -663,6 +663,15 @@ Compose запускає такі сервіси:
 docker compose up --build --scale scheduler-api=3 --scale scheduler-worker-1=2 -d
 ```
 
+**Як працює `api-proxy.conf`**
+
+Compose підключає [файл конфігурації](docker/api-proxy.conf) до контейнера `scheduler-api-proxy` як `/etc/nginx/conf.d/default.conf`. Nginx приймає запити до REST API та веб-панелі через одну адресу `http://localhost:8080`. Під час масштабування лише проксі публікує порт `8080` на хості, а кожна репліка API слухає цей порт усередині власного контейнера.
+
+- `upstream scheduler_api` задає групу реплік за внутрішньою адресою `scheduler-api:8080`. Nginx розподіляє запити між знайденими репліками за алгоритмом round-robin. [Документація Nginx про upstream](https://nginx.org/en/docs/http/ngx_http_upstream_module.html)
+- `resolver 127.0.0.11 valid=5s ipv6=off` використовує вбудований DNS Docker, кешує відповіді на п’ять секунд і виконує пошук IPv4-адрес. Параметр `resolve` оновлює список адрес після масштабування чи заміни контейнерів без перезапуску Nginx. Директива `zone scheduler_api 64k` виділяє спільну пам’ять для цієї групи. [DNS Docker](https://docs.docker.com/engine/network/#dns-services) · [Динамічне оновлення адрес у Nginx](https://nginx.org/en/docs/http/ngx_http_upstream_module.html#resolve)
+- `location /` і `proxy_pass` пересилають усі HTTP-шляхи до групи API. `proxy_set_header Host $http_host` передає заголовок `Host`, отриманий від клієнта. [Директиви проксі Nginx](https://nginx.org/en/docs/http/ngx_http_proxy_module.html#proxy_set_header)
+- `client_max_body_size 0` вимикає обмеження Nginx на розмір тіла запиту. [Документація Nginx про розмір тіла запиту](https://nginx.org/en/docs/http/ngx_http_core_module.html#client_max_body_size)
+
 `WORKER_CAPACITY` і `WORKER_URGENT_SLOTS` можна передати через середовище Compose. Наприклад, при значеннях `4` і `1` кожен воркер має три спільні слоти і один терміновий.
 
 ---
