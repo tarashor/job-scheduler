@@ -134,16 +134,6 @@ object StorageFactory {
             "REDIS_HOST must be set when PostgreSQL is configured. Redis provides the task queue and worker coordination."
         }
 
-        val sqliteDb = System.getenv("SQLITE_DB")
-        if (!sqliteDb.isNullOrBlank()) {
-            logger.info("Initializing SQLite storage at $sqliteDb")
-            val sqliteStorage = SqliteSchedulerStorage(sqliteDb)
-            return StorageBundle(
-                storage = sqliteStorage,
-                taskQueue = InMemoryTaskQueue()
-            )
-        }
-
         logger.info("Initializing in-memory storage (default)")
         val inMemory = InMemorySchedulerStorage()
         return StorageBundle(

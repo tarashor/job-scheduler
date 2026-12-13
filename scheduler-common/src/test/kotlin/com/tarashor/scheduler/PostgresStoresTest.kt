@@ -5,6 +5,8 @@ import com.zaxxer.hikari.HikariDataSource
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.io.TempDir
+import java.nio.file.Path
 import java.sql.SQLException
 import java.util.UUID
 import kotlin.test.assertEquals
@@ -78,7 +80,7 @@ class PostgresStoresTest {
     }
 
     @Test
-    fun `test outbox store transactional lifecycle`() {
+    fun `pending series outbox events survive reopening the database`(@TempDir tempDir: Path) {
         val task = TaskInstance(
             executionId = "ti-pg-outbox",
             runId = "run-pg-1",
@@ -87,22 +89,25 @@ class PostgresStoresTest {
             scheduledAtEpochMs = System.currentTimeMillis()
         )
         val event = OutboxEvent(
-            eventId = "evt-pg-1",
-            aggregateId = "run-pg-1",
-            jobExecution = task
+            eventId = "task-series:evt-pg-1",
+            aggregateType = TASK_SERIES_EVENT,
+            aggregateId = task.executionId,
+            jobExecution = task,
+            createdAtEpochMs = 100L
         )
-        outboxStore.saveOutboxEvent(event)
 
-        val pending = outboxStore.fetchPendingOutboxEvents(10)
-        assertEquals(1, pending.size)
-        assertEquals("evt-pg-1", pending[0].eventId)
-        assertEquals(OutboxStatus.PENDING, pending[0].status)
+        val jdbcUrl = "jdbc:sqlite:${tempDir.resolve("outbox.db")}"
+        PostgresDataSourceFactory.createDataSource(jdbcUrl).use { database ->
+            initializePostgresCloudTaskSchema(database)
+            PostgresOutboxStore(database).saveOutboxEvent(event)
+        }
 
-        val now = System.currentTimeMillis()
-        outboxStore.markOutboxDispatched("evt-pg-1", now)
-
-        val pendingAfter = outboxStore.fetchPendingOutboxEvents(10)
-        assertTrue(pendingAfter.isEmpty())
+        PostgresDataSourceFactory.createDataSource(jdbcUrl).use { database ->
+            val reopenedOutbox = PostgresOutboxStore(database)
+            assertEquals(listOf(event), reopenedOutbox.fetchPendingSeriesEvents(10))
+            reopenedOutbox.markOutboxDispatched(event.eventId)
+            assertTrue(reopenedOutbox.fetchPendingOutboxEvents(10).isEmpty())
+        }
     }
 
     @Test

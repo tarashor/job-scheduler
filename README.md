@@ -303,15 +303,15 @@ erDiagram
 
 ### Матриця фізичного зберігання: Де що зберігається
 
-| Дані | [Redis 7](scheduler-common/src/main/kotlin/com/tarashor/scheduler/storage/RedisStorage.kt) | [PostgreSQL 16](scheduler-common/src/main/kotlin/com/tarashor/scheduler/storage/PostgresStores.kt) | [SQLite](scheduler-common/src/main/kotlin/com/tarashor/scheduler/storage/SqliteStores.kt) | [In-memory](scheduler-common/src/main/kotlin/com/tarashor/scheduler/storage/InMemoryStores.kt) | Патерн доступу |
-| :--- | :--- | :--- | :--- | :--- | :--- |
-| Готові й захоплені завдання | ZSET та хеші `scheduler:queue:*` | — | `InMemoryTaskQueue` у конфігурації SQLite | `InMemoryTaskQueue` | Redis Lua за часом і пріоритетом |
-| `TaskInstance`, стан виконання | `scheduler:instances` у режимі лише Redis | `task_instances` у Compose | `task_instances` | Мапа за ID | Пошук за `instance_id` і читання разом із `cloud_tasks` |
-| `QueueSpec` і `TaskSpec` | Адаптери в пам’яті процесу в режимі лише Redis | `queues` і `cloud_tasks` | `queues` і `cloud_tasks` | Мапи за ID | Точкове читання та список завдань за чергою й станом |
-| `TaskSeries` | Маркери доставки, план зберігається в PostgreSQL у Compose | `cloud_task_series` | Локальний стан сервісу | Локальний стан сервісу | Повторний запит за `seriesId` повертає збережений план |
-| `OutboxEvent` | `scheduler:outbox` в адаптері Redis | `outbox_events` для серій | `outbox_events` | Мапа за ID | Опитування `PENDING`, підтвердження `DISPATCHED` |
-| `WorkerInfo` | `scheduler:workers` | — | `workers` | Мапа воркерів | Періодичні heartbeats |
-| `DeadLetterEntry` | Хеш `scheduler:queue:dlq` | — | Пам’ять процесу | Мапа за ID | Список і повторний запуск за ID запису |
+| Дані | [Redis 7](scheduler-common/src/main/kotlin/com/tarashor/scheduler/storage/RedisStorage.kt) | [PostgreSQL 16](scheduler-common/src/main/kotlin/com/tarashor/scheduler/storage/PostgresStores.kt) | [In-memory](scheduler-common/src/main/kotlin/com/tarashor/scheduler/storage/InMemoryStores.kt) | Патерн доступу |
+| :--- | :--- | :--- | :--- | :--- |
+| Готові й захоплені завдання | ZSET та хеші `scheduler:queue:*` | — | `InMemoryTaskQueue` | Redis Lua за часом і пріоритетом |
+| `TaskInstance`, стан виконання | `scheduler:instances` у режимі лише Redis | `task_instances` у Compose | Мапа за ID | Пошук за `instance_id` і читання разом із `cloud_tasks` |
+| `QueueSpec` і `TaskSpec` | Адаптери в пам’яті процесу в режимі лише Redis | `queues` і `cloud_tasks` | Мапи за ID | Точкове читання та список завдань за чергою й станом |
+| `TaskSeries` | Маркери доставки, план зберігається в PostgreSQL у Compose | `cloud_task_series` | Локальний стан сервісу | Повторний запит за `seriesId` повертає збережений план |
+| `OutboxEvent` | `scheduler:outbox` в адаптері Redis | `outbox_events` для серій | Мапа за ID | Опитування `PENDING`, підтвердження `DISPATCHED` |
+| `WorkerInfo` | `scheduler:workers` | — | Мапа воркерів | Періодичні heartbeats |
+| `DeadLetterEntry` | Хеш `scheduler:queue:dlq` | — | Мапа за ID | Список і повторний запуск за ID запису |
 
 ---
 
@@ -673,7 +673,7 @@ export POSTGRES_DB=scheduler POSTGRES_USER=scheduler POSTGRES_PASSWORD=scheduler
 WORKER_ID=worker-alpha ./gradlew :scheduler-worker:bootRun
 ```
 
-Для запуску з PostgreSQL потрібно також вказати `REDIS_HOST`. За відсутності налаштувань обох сховищ застосунки використовують локальні адаптери. Окремі JVM мають окремі in-memory черги, тому для наскрізного запуску в кількох процесах налаштуйте їм спільну чергу.
+Для запуску з PostgreSQL потрібно також вказати `REDIS_HOST`. Без налаштувань Redis і PostgreSQL кожен процес використовує власну чергу й сховище в пам’яті. Для наскрізного запуску в кількох процесах налаштуйте спільну чергу Redis.
 
 ---
 
@@ -893,14 +893,16 @@ curl -fsS -X POST http://localhost:8080/api/mock/target \
 ./gradlew test
 ```
 
+SQLite використовується лише в тестах JDBC-сховищ. Тестова база в пам’яті перевіряє транзакції, а тимчасовий файл дає змогу перевірити збереження Outbox після повторного відкриття.
+
 | Тестовий клас | Що перевіряється |
 | :--- | :--- |
 | **`CloudTaskServiceTest`** | Каталог черг, створення, дедуплікація, Run Now і видалення на in-memory сховищі. |
 | **`TaskQueueAndDLQTest`** | Пріоритети, повтори, DLQ, відновлення прострочених захоплень та захист від застарілого ACK. |
-| **`PostgresStoresTest`** | JDBC-сховища, rollback і повторне подання серії на тимчасовій SQLite-базі. Реальний PostgreSQL використовується в перевірках через Compose. |
+| **`PostgresStoresTest`** | Перевірки JDBC-адаптерів на SQLite, включно з rollback, повторним поданням серії та збереженням Outbox після повторного відкриття бази. Реальний PostgreSQL використовується в перевірках через Compose. |
 | **`ApiApplicationTest`** | REST-контракти черг, разових завдань, серій, стану кластера і mock-цілі. |
 | **`EndToEndSchedulerTest`** | Виконання повторів і відновлення завдань після зникнення воркера. |
-| **`TransactionalOutboxTest`** | Диспетчеризація подій і збереження Outbox між відкриттями SQLite-бази. |
+| **`TransactionalOutboxTest`** | Диспетчеризація очікуваних подій Outbox у чергу в пам’яті. |
 | **`StatelessCoordinatorTest`** | Дедуплікація запусків за кількох активних реплік і публікація після зупинки однієї репліки. |
 | **`WorkerApplicationTest`** | Зарезервований терміновий слот під час виконання фонового завдання. |
 | **`ScheduledTaskPrecisionTest`** | Початок дії в межах ±2 с від розкладу та регресія блокування слота майбутнім завданням. |

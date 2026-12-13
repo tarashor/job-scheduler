@@ -1,17 +1,14 @@
 package com.tarashor.scheduler
 
 import com.tarashor.scheduler.core.model.OutboxEvent
-import com.tarashor.scheduler.core.model.OutboxStatus
 import com.tarashor.scheduler.core.model.TaskAction
 import com.tarashor.scheduler.core.model.TaskInstance
 import com.tarashor.scheduler.outbox.TransactionalOutboxDispatcher
 import com.tarashor.scheduler.queue.InMemoryTaskQueue
 import com.tarashor.scheduler.storage.InMemoryOutboxStore
-import com.tarashor.scheduler.storage.SqliteSchedulerStorage
 import com.tarashor.scheduler.storage.TASK_SERIES_EVENT
 import kotlinx.coroutines.runBlocking
 import org.junit.jupiter.api.Test
-import java.io.File
 import java.util.UUID
 import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
@@ -67,42 +64,5 @@ class TransactionalOutboxTest {
 
         val polled = queue.poll(maxWaitMs = 100)
         assertNotNull(polled)
-    }
-
-    @Test
-    fun `test sqlite durable outbox store persistence and recovery`() = runBlocking {
-        val dbFile = File.createTempFile("test-outbox", ".db")
-        dbFile.deleteOnExit()
-
-        val sqliteStorage = SqliteSchedulerStorage(dbFile.absolutePath)
-        val queue = InMemoryTaskQueue()
-
-        val task = TaskInstance(
-            executionId = "durable-task-100",
-            runId = "run-100",
-            jobId = "job-100",
-            action = TaskAction.Shell("echo sqlite outbox"),
-            scheduledAtEpochMs = System.currentTimeMillis()
-        )
-        val event = OutboxEvent(
-            eventId = "evt-100",
-            aggregateType = TASK_SERIES_EVENT,
-            aggregateId = task.taskInstanceId,
-            jobExecution = task
-        )
-        sqliteStorage.saveOutboxEvent(event)
-
-        val reopenedStorage = SqliteSchedulerStorage(dbFile.absolutePath)
-        val pendingBefore = reopenedStorage.fetchPendingSeriesEvents(10)
-        assertEquals(1, pendingBefore.size)
-        assertEquals(OutboxStatus.PENDING, pendingBefore[0].status)
-
-        val dispatcher = TransactionalOutboxDispatcher(reopenedStorage, queue)
-        dispatcher.dispatchPendingBatch()
-
-        val pendingAfter = sqliteStorage.fetchPendingSeriesEvents(10)
-        assertEquals(0, pendingAfter.size, "Pending events should be 0 after successful dispatch")
-
-        assertEquals(1, queue.queueSize())
     }
 }
