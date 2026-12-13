@@ -1,7 +1,6 @@
 package com.tarashor.scheduler.api
 
 import com.tarashor.scheduler.api.dto.ClusterHealthResponse
-import com.tarashor.scheduler.cluster.LeaseStore
 import com.tarashor.scheduler.core.model.*
 import com.tarashor.scheduler.queue.TaskQueue
 import com.tarashor.scheduler.storage.RunHistoryStore
@@ -21,17 +20,12 @@ import org.springframework.web.bind.annotation.*
 class ApiController(
     private val workerRegistry: WorkerRegistry,
     private val runHistoryStore: RunHistoryStore,
-    private val taskQueue: TaskQueue,
-    private val leaseStore: LeaseStore
+    private val taskQueue: TaskQueue
 ) {
 
     @GetMapping("/health")
     fun health(): ClusterHealthResponse = runBlocking {
-        val lease = leaseStore.getCurrentLease()
         ClusterHealthResponse(
-            coordinatorId = lease?.leaderId ?: "stateless-active-node",
-            isLeader = true,
-            fencingToken = lease?.fencingToken ?: 0L,
             queueSize = taskQueue.queueSize(),
             dlqSize = taskQueue.dlqSize()
         )
@@ -48,16 +42,5 @@ class ApiController(
         val retried = taskQueue.retryDlqEntry(id) ?: return@runBlocking ResponseEntity.notFound().build()
         runHistoryStore.saveTaskInstance(retried)
         ResponseEntity.ok(retried)
-    }
-
-    @PostMapping("/cluster/stepdown")
-    fun stepDown(): Map<String, String> {
-        val lease = leaseStore.getCurrentLease()
-        return if (lease != null) {
-            leaseStore.release(lease.leaderId, lease.fencingToken)
-            mapOf("status" to "Leader lease released for failover")
-        } else {
-            mapOf("status" to "Stateless coordinator active - no lock release required")
-        }
     }
 }

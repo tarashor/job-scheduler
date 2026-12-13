@@ -23,11 +23,19 @@ class ApiApplicationTest {
     private lateinit var cloudTaskService: CloudTaskService
 
     @Test
-    fun `contextLoads and health endpoint responds`() {
+    fun `health reports queue metrics without leader state`() {
         mockMvc.perform(get("/api/health"))
             .andExpect(status().isOk)
             .andExpect(jsonPath("$.queueSize").isNumber)
             .andExpect(jsonPath("$.dlqSize").isNumber)
+            .andExpect(jsonPath("$.coordinatorId").doesNotExist())
+            .andExpect(jsonPath("$.isLeader").doesNotExist())
+            .andExpect(jsonPath("$.fencingToken").doesNotExist())
+    }
+
+    @Test
+    fun `cluster stepdown endpoint is retired`() {
+        mockMvc.perform(post("/api/cluster/stepdown")).andExpect(status().isNotFound)
     }
 
     @Test

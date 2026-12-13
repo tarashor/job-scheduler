@@ -1,6 +1,5 @@
 package com.tarashor.scheduler.coordinator
 
-import com.tarashor.scheduler.cluster.LeaseStore
 import com.tarashor.scheduler.coordinator.service.DefaultWorkerReconciliationService
 import com.tarashor.scheduler.queue.TaskQueue
 import com.tarashor.scheduler.storage.*
@@ -17,9 +16,6 @@ class CoordinatorConfig {
     }
 
     @Bean
-    fun leaseStore(): LeaseStore = storageBundle.leaseStore
-
-    @Bean
     fun runHistoryStore(): RunHistoryStore = storageBundle.runHistoryStore
 
     @Bean
@@ -31,7 +27,6 @@ class CoordinatorConfig {
     @Bean
     fun schedulerCoordinator(
         @Value("\${COORDINATOR_ID:}") envCoordinatorId: String,
-        leaseStore: LeaseStore,
         runHistoryStore: RunHistoryStore,
         workerRegistry: WorkerRegistry,
         taskQueue: TaskQueue
@@ -43,7 +38,6 @@ class CoordinatorConfig {
         }
         return SchedulerCoordinator(
             coordinatorId = coordinatorId,
-            leaseStore = leaseStore,
             taskQueue = taskQueue,
             outboxStore = storageBundle.outboxStore,
             reconciliationService = DefaultWorkerReconciliationService(workerRegistry, runHistoryStore, taskQueue)

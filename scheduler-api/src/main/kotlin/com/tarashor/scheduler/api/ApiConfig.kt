@@ -1,6 +1,5 @@
 package com.tarashor.scheduler.api
 
-import com.tarashor.scheduler.cluster.LeaseStore
 import com.tarashor.scheduler.queue.TaskQueue
 import com.tarashor.scheduler.service.CloudTaskService
 import com.tarashor.scheduler.service.DefaultCloudTaskService
@@ -31,9 +30,6 @@ class ApiConfig : WebMvcConfigurer {
 
     @Bean
     fun taskQueue(): TaskQueue = storageBundle.taskQueue
-
-    @Bean
-    fun leaseStore(): LeaseStore = storageBundle.leaseStore
 
     @Bean
     fun cloudTaskService(

@@ -1,6 +1,5 @@
 package com.tarashor.scheduler
 
-import com.tarashor.scheduler.cluster.InMemoryLeaseStore
 import com.tarashor.scheduler.coordinator.SchedulerCoordinator
 import com.tarashor.scheduler.coordinator.service.DefaultWorkerReconciliationService
 import com.tarashor.scheduler.core.model.*
@@ -20,12 +19,10 @@ class EndToEndSchedulerTest {
     @Test
     fun `test repeated tasks run end to end`() = runBlocking {
         val storage = InMemorySchedulerStorage()
-        val leaseStore = InMemoryLeaseStore()
         val taskQueue = InMemoryTaskQueue()
 
         val coordinator = SchedulerCoordinator(
             coordinatorId = "master-test",
-            leaseStore = leaseStore,
             outboxStore = storage,
             reconciliationService = DefaultWorkerReconciliationService(storage, storage, taskQueue),
             taskQueue = taskQueue,
@@ -61,7 +58,6 @@ class EndToEndSchedulerTest {
     @Test
     fun `test dead worker detection and task reclamation`() = runBlocking {
         val storage = InMemorySchedulerStorage()
-        val leaseStore = InMemoryLeaseStore()
         val taskQueue = InMemoryTaskQueue()
 
         // Register a worker with a task, then simulate it crashing by stopping heartbeats
@@ -87,7 +83,6 @@ class EndToEndSchedulerTest {
 
         val coordinator = SchedulerCoordinator(
             coordinatorId = "master-reaper",
-            leaseStore = leaseStore,
             outboxStore = storage,
             reconciliationService = DefaultWorkerReconciliationService(storage, storage, taskQueue),
             taskQueue = taskQueue,
@@ -124,13 +119,11 @@ class EndToEndSchedulerTest {
     fun `test Database-per-Microservice decoupled orchestration`() = runBlocking {
         val historyStore = InMemoryRunHistoryStore()
 
-        val leaseStore = InMemoryLeaseStore()
         val workerRegistry = InMemoryWorkerRegistry()
         val taskQueue = InMemoryTaskQueue()
 
         val coordinator = SchedulerCoordinator(
             coordinatorId = "coord-decoupled",
-            leaseStore = leaseStore,
             outboxStore = InMemoryOutboxStore(),
             reconciliationService = DefaultWorkerReconciliationService(workerRegistry, historyStore, taskQueue),
             taskQueue = taskQueue,

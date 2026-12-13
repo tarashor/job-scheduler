@@ -24,7 +24,6 @@
         .container { max-width: 1300px; margin: 0 auto; }
         header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 24px; padding-bottom: 16px; border-bottom: 1px solid var(--border); }
         h1 { font-size: 24px; font-weight: 700; display: flex; align-items: center; gap: 10px; }
-        .badge-leader { background: rgba(63, 185, 80, 0.15); color: var(--accent-green); border: 1px solid var(--accent-green); padding: 4px 10px; border-radius: 20px; font-size: 12px; font-weight: 600; }
         .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 16px; margin-bottom: 24px; }
         .card { background: var(--bg-card); border: 1px solid var(--border); border-radius: 8px; padding: 18px; }
         .card h3 { font-size: 13px; color: var(--text-secondary); text-transform: uppercase; margin-bottom: 8px; letter-spacing: 0.5px; }
@@ -90,8 +89,6 @@
                 </p>
             </div>
             <div style="display: flex; gap: 10px; align-items: center;">
-                <span id="leaderStatus" class="badge-leader">Leader: active-master</span>
-                <span id="fencingToken" class="badge-leader" style="border-color: var(--accent-purple); color: var(--accent-purple); background: rgba(188, 140, 255, 0.15)">Token: 1</span>
                 <button onclick="refreshData()" class="btn-sm btn-secondary">↻ Refresh</button>
             </div>
         </header>
@@ -176,7 +173,6 @@
         <div id="tab-cluster" class="tab-content">
             <div class="section-header">
                 <h2>Cluster Workers & Node Topology</h2>
-                <button onclick="stepDownLeader()" class="btn-amber btn-sm">Simulate Leader Failover</button>
             </div>
             <div class="card" style="padding: 0; overflow-x: auto; margin-bottom: 24px;">
                 <table>
@@ -358,8 +354,6 @@
         async function refreshData() {
             const health = await fetchJson('/api/health');
             if (health) {
-                document.getElementById('leaderStatus').textContent = (health.isLeader ? 'Leader: ' : 'Standby: ') + health.coordinatorId;
-                document.getElementById('fencingToken').textContent = 'FencingToken: ' + health.fencingToken;
                 document.getElementById('statQueue').textContent = health.queueSize;
                 document.getElementById('statDlq').textContent = health.dlqSize;
             }
@@ -673,11 +667,6 @@
         async function retryDlq(dlqId) {
             await fetch('/api/dlq/' + dlqId + '/retry', { method: 'POST' });
             setTimeout(refreshData, 300);
-        }
-
-        async function stepDownLeader() {
-            await fetch('/api/cluster/stepdown', { method: 'POST' });
-            setTimeout(refreshData, 500);
         }
 
         refreshData();

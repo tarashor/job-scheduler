@@ -71,7 +71,6 @@ data class JobExecution(
     val startedAtEpochMs: Long? = null,
     val completedAtEpochMs: Long? = null,
     val assignedWorkerId: String? = null,
-    val fencingToken: Long = 0,
     val output: String? = null,
     val error: String? = null,
     val triggerSource: String = "SCHEDULED",
@@ -106,14 +105,6 @@ data class WorkerInfo(
     val lastHeartbeatEpochMs: Long = System.currentTimeMillis(),
     val status: WorkerStatus = WorkerStatus.HEALTHY,
     val activeTaskIds: Set<String> = emptySet()
-)
-
-@Serializable
-data class LeaderLease(
-    val leaderId: String,
-    val fencingToken: Long,
-    val acquiredAtEpochMs: Long,
-    val expiresAtEpochMs: Long
 )
 
 @Serializable

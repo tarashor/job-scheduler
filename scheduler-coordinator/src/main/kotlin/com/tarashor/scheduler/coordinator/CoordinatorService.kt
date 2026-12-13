@@ -1,7 +1,6 @@
 package com.tarashor.scheduler.coordinator
 
 import jakarta.annotation.PreDestroy
-import kotlinx.coroutines.runBlocking
 import org.slf4j.LoggerFactory
 import org.springframework.boot.context.event.ApplicationReadyEvent
 import org.springframework.context.event.EventListener
@@ -23,8 +22,6 @@ class CoordinatorService(
     @PreDestroy
     fun onShutdown() {
         logger.info("Shutting down Scheduler Coordinator [${coordinator.coordinatorId}]...")
-        runBlocking {
-            coordinator.stop()
-        }
+        coordinator.stop()
     }
 }

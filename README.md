@@ -10,7 +10,7 @@
 
 Планувальник приймає разові, відкладені та повторні завдання через REST API або веб-панель. Клієнт може задати пріоритет. Планувальник сам обирає внутрішню чергу, а воркери виконують HTTP-запити, локальні Shell-команди або симуляції.
 
-- **Redis 7** зберігає готові й відкладені завдання, активні захоплення, реєстр воркерів, ліз координатора та чергу помилок (DLQ).
+- **Redis 7** зберігає готові й відкладені завдання, лізи захоплення завдань, реєстр воркерів і чергу помилок (DLQ).
 - **PostgreSQL 16** зберігає метадані й стан виконання. Для серії повторів одна транзакція записує план, усі запуски та події Outbox.
 
 ---
@@ -22,7 +22,7 @@
    - [Ролі та обов'язки мікросервісів](#ролі-та-обовязки-мікросервісів)
 2. [Ядро координації та черг на Redis 7](#2-ядро-координації-та-черг-на-redis-7)
    - [16-шардована відкладена черга (Sharded Sorted Sets)](#16-шардована-відкладена-черга-sharded-sorted-sets)
-   - [Розподілений лідерський лізинг та Fencing Tokens (SET NX PX)](#розподілений-лідерський-лізинг-та-fencing-tokens-set-nx-px)
+   - [Лізи захоплення завдань у Redis](#лізи-захоплення-завдань-у-redis)
    - [Реєстр воркерів, Heartbeats та Reaper завислих вузлів](#реєстр-воркерів-heartbeats-та-reaper-завислих-вузлів)
    - [Dead Letter Queue (DLQ) та повторна обробка](#dead-letter-queue-dlq-та-повторна-обробка)
    - [Керування паралельністю воркерів](#керування-паралельністю-воркерів)
@@ -37,7 +37,7 @@
 5. [Поглиблені теми для системного дизайну](#5-поглиблені-теми-для-системного-дизайну)
    - [Збої воркерів: Сценарій 1 (до виконання) та Сценарій 2 (після виконання, до ACK)](#збої-воркерів-сценарій-1-до-виконання-та-сценарій-2-після-виконання-до-ack)
    - [Чому неможливий мережевий Exactly-Once та як реалізовано Effectively Exactly-Once](#чому-неможливий-мережевий-exactly-once-та-як-реалізовано-effectively-exactly-once)
-   - [Захист від Split-Brain через Fencing Tokens](#захист-від-split-brain-через-fencing-tokens)
+   - [Координація активних реплік](#координація-активних-реплік)
    - [Детальне архітектурне обґрунтування: Чому обрано Redis/Postgres замість Kafka](#детальне-архітектурне-обґрунтування-чому-обрано-redispostgres-замість-kafka)
    - [Точність старту завдань](#точність-старту-завдань)
 6. [Багатомодульна структура кодової бази](#6-багатомодульна-структура-кодової-бази)
@@ -69,7 +69,7 @@ flowchart TD
     end
 
     PG[("PostgreSQL 16<br/>Завдання, серії, стан, Outbox")]
-    Redis[("Redis 7<br/>Готові завдання, захоплення, DLQ,<br/>ліз координатора, heartbeats")]
+    Redis[("Redis 7<br/>Готові завдання, лізи захоплень,<br/>DLQ і heartbeats")]
     Target["HTTP-ціль"]
     Shell["Shell / симуляція в контейнері воркера"]
 
@@ -77,7 +77,7 @@ flowchart TD
     API <-->|"Постановка разових завдань, стан черги та DLQ"| Redis
 
     Coord <-->|"Outbox серій та стан виконання"| PG
-    Coord <-->|"Ліз, публікація серій та відновлення"| Redis
+    Coord <-->|"Публікація серій і відновлення захоплень"| Redis
 
     W1 <-->|"Забір готових завдань, ACK та heartbeats"| Redis
     W2 <-->|"Забір готових завдань, ACK та heartbeats"| Redis
@@ -141,7 +141,7 @@ sequenceDiagram
 | Мікросервіс | Модуль коду | Сховища в Compose | Стратегія масштабування | Основна відповідальність |
 | :--- | :--- | :--- | :--- | :--- |
 | **`scheduler-api`** | `scheduler-api` | PostgreSQL + Redis | Репліки за Nginx | REST API, веб-панель, створення завдань і серій, перегляд результатів. |
-| **`scheduler-coordinator`** | `scheduler-coordinator` | PostgreSQL + Redis | Два активні вузли, які також вибирають лідера | Публікація подій серій, відновлення прострочених захоплень і завдань зниклих воркерів. |
+| **`scheduler-coordinator`** | `scheduler-coordinator` | PostgreSQL + Redis | Активні репліки (типово дві) | Публікація подій серій, відновлення прострочених захоплень і завдань зниклих воркерів. |
 | **`scheduler-worker`** | `scheduler-worker` | Redis + PostgreSQL | Репліки і слоти виконання | Забір готових завдань, виконання дій, запис статусу в PostgreSQL, heartbeats та ACK у Redis. |
 | **`scheduler-common`** | `scheduler-common` | — | Спільна бібліотека | Доменні моделі, прикладні сервіси, інтерфейси й адаптери сховищ. |
 
@@ -171,9 +171,7 @@ Redis 7
 │   └── scheduler:queue:processing:tokens    Hash · ID → claimToken
 ├── scheduler:queue:series-dispatches     Hash · маркери доставки запусків серій
 ├── scheduler:queue:dlq                   Hash · ID запису → DeadLetterEntry
-├── scheduler:workers                    Hash · ID воркера → WorkerInfo
-├── scheduler:lease:leader               String з TTL · LeaderLease
-└── scheduler:lease:fencing_seq          Лічильник INCR
+└── scheduler:workers                    Hash · ID воркера → WorkerInfo
 ```
 
 ### 16-шардована відкладена черга (Sharded Sorted Sets)
@@ -185,14 +183,14 @@ Redis 7
 
 [Реалізація черги Redis](scheduler-common/src/main/kotlin/com/tarashor/scheduler/storage/RedisStorage.kt)
 
-### Розподілений лідерський лізинг та Fencing Tokens (SET NX PX)
+### Лізи захоплення завдань у Redis
 
-- Координатор намагається захопити `scheduler:lease:leader` через `SET … NX PX`. Типовий строк лізу — 6 секунд, інтервал перевірки й подовження — 2 секунди.
+- Після захоплення завдання Redis зберігає його `claimToken` і строк лізу. Ліз триває 60 секунд від захоплення.
+- Координатор знаходить прострочені захоплення за часовою міткою. Типова перевірка бере до 100 записів за цикл.
   ```redis
-  SET scheduler:lease:leader <LeaderLease_JSON> NX PX 6000
+  ZRANGEBYSCORE scheduler:queue:processing:deadlines 0 <nowEpochMs> LIMIT 0 100
   ```
-- Кожна спроба Redis-захоплення виконує `INCR scheduler:lease:fencing_seq`. Токени успішних лізів можуть мати пропуски.
-- Репліки координатора в Compose працюють у режимі active-active для Outbox і відновлення завдань. API повертає ID і токен поточного лізу в `/api/health`.
+- Координатор повертає завдання в чергу після видалення його запису про строк захоплення. Наступне захоплення отримує новий `claimToken`.
 
 ### Реєстр воркерів, Heartbeats та Reaper завислих вузлів
 
@@ -298,7 +296,6 @@ erDiagram
 #### 3. Моделі кластерної координації та надійності
 
 - **`WorkerInfo`** — ID, місткість, завантаження, час останнього heartbeat, стан та активні завдання воркера.
-- **`LeaderLease`** — ID лідера, `fencingToken` та часові мітки лізу.
 - **`OutboxEvent`** — серіалізований запуск і стан доставки. Для серій `aggregateType` має значення `TASK_SERIES_RUN`.
 - **`DeadLetterEntry`** — екземпляр завдання, причина помилки та час переміщення в DLQ.
 
@@ -313,7 +310,7 @@ erDiagram
 | `QueueSpec` і `TaskSpec` | Адаптери в пам’яті процесу в режимі лише Redis | `queues` і `cloud_tasks` | `queues` і `cloud_tasks` | Мапи за ID | Точкове читання та список завдань за чергою й станом |
 | `TaskSeries` | Маркери доставки, план зберігається в PostgreSQL у Compose | `cloud_task_series` | Локальний стан сервісу | Локальний стан сервісу | Повторний запит за `seriesId` повертає збережений план |
 | `OutboxEvent` | `scheduler:outbox` в адаптері Redis | `outbox_events` для серій | `outbox_events` | Мапа за ID | Опитування `PENDING`, підтвердження `DISPATCHED` |
-| `LeaderLease` і `WorkerInfo` | `scheduler:lease:leader` і `scheduler:workers` | — | Ліз у пам’яті, `workers` у SQLite | Ліз і мапа воркерів | TTL лізу й періодичні heartbeats |
+| `WorkerInfo` | `scheduler:workers` | — | `workers` | Мапа воркерів | Періодичні heartbeats |
 | `DeadLetterEntry` | Хеш `scheduler:queue:dlq` | — | Пам’ять процесу | Мапа за ID | Список і повторний запуск за ID запису |
 
 ---
@@ -447,11 +444,11 @@ Idempotency-Key: report-preview-20261213-1
 
 ---
 
-### Захист від Split-Brain через Fencing Tokens
+### Координація активних реплік
 
-Ліз координатора має `fencingToken`, який входить до стану лідерства. Адаптер перевіряє ID власника й токен під час подовження та звільнення лізу. У Redis така перевірка й оновлення виконуються окремими командами.
+Кожна репліка координатора обробляє Outbox і відновлює прострочені захоплення. Redis записує маркер публікації запуску серії тією ж операцією Lua, що додає запуск у чергу. Це дедуплікує повторні спроби публікації.
 
-У Compose кожна репліка координатора може обробляти Outbox і відновлювати завдання. Дедуплікацію первинної публікації серій забезпечує маркер у Redis, а підтвердження захоплення перевіряє окремий `claimToken`. Перевірка лідерського токена обмежена операціями з лізом координатора. API стану кластера показує токен поточного лізу.
+Для відновлення простроченого захоплення координатор видаляє запис про його строк у Redis. Лише репліка, якій вдалося видалити цей запис, повертає завдання в чергу. ACK від воркера діє лише з `claimToken` поточного захоплення.
 
 ---
 
@@ -514,19 +511,19 @@ flowchart LR
 
     subgraph SharedRedis["Спільний Redis 7"]
         Ready["ZSET готових завдань<br/>payloads, processing, DLQ"]
-        Registry["Реєстр воркерів і ліз координатора"]
+        Registry["Реєстр воркерів"]
     end
 
     API <-->|"Каталог і серії"| Tasks
     API -->|"Створення стану й читання результатів"| History
     API -->|"Транзакція серії"| Events
     API <-->|"Разові завдання й операції DLQ"| Ready
-    API -->|"Читання стану кластера"| Registry
+    API -->|"Читання стану воркерів"| Registry
 
     Coord <-->|"Опитування та підтвердження"| Events
     Coord <-->|"Відновлення завдань"| History
     Coord <-->|"Доставка та повернення захоплень"| Ready
-    Coord <-->|"Heartbeats та лідерський ліз"| Registry
+    Coord <-->|"Перевірка heartbeats і позначення збоїв"| Registry
 
     Worker <-->|"Захоплення, ACK, повтори"| Ready
     Worker -->|"Heartbeats"| Registry
@@ -594,13 +591,12 @@ job-scheduler/
 │       ├── service/CloudTaskService.kt     # Разові завдання, серії, Run Now та видалення
 │       ├── service/ExecutionCompletionService.kt  # Стан виконання й повтори
 │       └── storage/
-│           ├── RedisStorage.kt             # Черга, ліз і реєстр воркерів
+│           ├── RedisStorage.kt             # Черга, лізи захоплень і реєстр воркерів
 │           ├── PostgresStores.kt           # Метадані, стан і Outbox у PostgreSQL
 │           ├── TaskSeriesStore.kt          # Транзакційний запис серії й Outbox
 │           └── StorageFactory.kt           # Вибір адаптерів за середовищем
-├── scheduler-coordinator/                 # Outbox, лідерський ліз і відновлення
+├── scheduler-coordinator/                 # Outbox і відновлення завдань
 │   └── src/main/kotlin/com/tarashor/scheduler/
-│       ├── cluster/LeaderElector.kt
 │       ├── coordinator/SchedulerCoordinator.kt
 │       ├── coordinator/service/WorkerReconciliationService.kt
 │       └── outbox/TransactionalOutboxDispatcher.kt
@@ -631,7 +627,7 @@ docker compose up --build -d
 
 Compose запускає такі сервіси:
 
-1. **`redis`** — Redis 7 на порту `6379`. Зберігає пріоритетні черги, захоплення, реєстр воркерів, ліз та DLQ.
+1. **`redis`** — Redis 7 на порту `6379`. Зберігає пріоритетні черги, лізи захоплень, реєстр воркерів і DLQ.
 2. **`postgres`** — PostgreSQL 16 на порту `5432`. Використовує іменований том `postgres-data` для каталогу, серій, стану виконання та Outbox.
 3. **`scheduler-api`** — репліки REST API та веб-панелі. **`scheduler-api-proxy`** публікує порт `8080` і знаходить репліки через DNS Compose.
 4. **`scheduler-coordinator`** — дві активні репліки за замовчуванням. Кожна отримує власний ID під час запуску. Кількість реплік можна змінювати через `--scale scheduler-coordinator=3`.
@@ -686,7 +682,7 @@ WORKER_ID=worker-alpha ./gradlew :scheduler-worker:bootRun
 Відкрийте [http://localhost:8080/](http://localhost:8080/).
 
 - **Queues & Delayed Tasks** показує стани черг, лічильники та спільний список завдань. У формі **Enqueue Task** задаються HTTP або Shell-дія, пріоритет, затримка першого запуску, кількість запусків та інтервал. Кожен запуск серії має окремий рядок і дату старту. Кнопки **Run Now** та **Cancel** використовують ID завдання. **Quick Test Task** надсилає завдання на вбудований mock-ендпоінт.
-- **Cluster & DLQ** показує реєстр воркерів, стан лізу, токен і записи DLQ. Доступні звільнення лідерського лізу та повтор із DLQ.
+- **Cluster & DLQ** показує стан воркерів, їхню місткість, навантаження й записи DLQ. Звідси можна поставити невдале завдання в чергу повторно.
 
 ---
 
@@ -885,9 +881,8 @@ curl -fsS -X POST http://localhost:8080/api/mock/target \
 
 ### Кластерні ендпоінти
 
-- `GET /api/health` — поточний ліз координатора, токен, розмір готової черги й DLQ.
+- `GET /api/health` — розмір черги завдань (`queueSize`) та DLQ (`dlqSize`).
 - `GET /api/workers` — відомі воркери, їхній стан, місткість та навантаження.
-- `POST /api/cluster/stepdown` — звільнення поточного лідерського лізу.
 - `GET /api/dlq` та `POST /api/dlq/{id}/retry` — перегляд і ручний повтор завдання з DLQ.
 
 ---
@@ -906,7 +901,7 @@ curl -fsS -X POST http://localhost:8080/api/mock/target \
 | **`ApiApplicationTest`** | REST-контракти черг, разових завдань, серій, стану кластера і mock-цілі. |
 | **`EndToEndSchedulerTest`** | Виконання повторів і відновлення завдань після зникнення воркера. |
 | **`TransactionalOutboxTest`** | Диспетчеризація подій і збереження Outbox між відкриттями SQLite-бази. |
-| **`LeaderElectionTest`** | Ліз, взаємне виключення та перехід лідерства. |
+| **`StatelessCoordinatorTest`** | Дедуплікація запусків за кількох активних реплік і публікація після зупинки однієї репліки. |
 | **`WorkerApplicationTest`** | Зарезервований терміновий слот під час виконання фонового завдання. |
 | **`ScheduledTaskPrecisionTest`** | Початок дії в межах ±2 с від розкладу та регресія блокування слота майбутнім завданням. |
 

@@ -1,6 +1,5 @@
 package com.tarashor.scheduler.storage
 
-import com.tarashor.scheduler.cluster.LeaseStore
 import com.tarashor.scheduler.core.model.*
 import com.tarashor.scheduler.queue.DispatchOrder
 import com.tarashor.scheduler.queue.TaskQueue
@@ -10,19 +9,16 @@ import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import org.slf4j.LoggerFactory
 import redis.clients.jedis.JedisPool
-import redis.clients.jedis.params.SetParams
 import java.util.UUID
 import kotlin.math.min
 import kotlin.math.pow
 import kotlin.random.Random
 
-class RedisStorage(private val pool: JedisPool) : SchedulerStorage, LeaseStore, TaskQueue {
+class RedisStorage(private val pool: JedisPool) : SchedulerStorage, TaskQueue {
     private val logger = LoggerFactory.getLogger(RedisStorage::class.java)
     private val json = Json { ignoreUnknownKeys = true }
 
     // Keys
-    private val keyLeaderLease = "scheduler:lease:leader"
-    private val keyFencingSeq = "scheduler:lease:fencing_seq"
     private val keyTaskInstances = "scheduler:instances"
     private val keyWorkers = "scheduler:workers"
     private val numShards = 16
@@ -49,70 +45,6 @@ class RedisStorage(private val pool: JedisPool) : SchedulerStorage, LeaseStore, 
             TaskPriority.URGENT -> urgentQueueKeys.single()
             TaskPriority.NORMAL -> normalQueueKeys[shardId]
             TaskPriority.BULK -> bulkQueueKeys.single()
-        }
-    }
-
-    // --- LEASE STORE (Leader Election) ---
-    override fun getCurrentLease(): LeaderLease? {
-        pool.resource.use { jedis ->
-            val data = jedis.get(keyLeaderLease) ?: return null
-            return json.decodeFromString<LeaderLease>(data)
-        }
-    }
-
-    override fun tryAcquire(nodeId: String, durationMs: Long): LeaderLease? {
-        pool.resource.use { jedis ->
-            val token = jedis.incr(keyFencingSeq)
-            val now = System.currentTimeMillis()
-            val lease = LeaderLease(
-                leaderId = nodeId,
-                fencingToken = token,
-                acquiredAtEpochMs = now,
-                expiresAtEpochMs = now + durationMs
-            )
-            val payload = json.encodeToString(lease)
-            val params = redis.clients.jedis.params.SetParams().nx().px(durationMs)
-            val res = jedis.set(keyLeaderLease, payload, params)
-            return if (res == "OK") lease else null
-        }
-    }
-
-    override fun tryRenew(nodeId: String, fencingToken: Long, durationMs: Long): LeaderLease? {
-        pool.resource.use { jedis ->
-            val current = getCurrentLease()
-            if (current != null && current.leaderId == nodeId && current.fencingToken == fencingToken) {
-                val now = System.currentTimeMillis()
-                val renewed = current.copy(expiresAtEpochMs = now + durationMs)
-                val params = redis.clients.jedis.params.SetParams().xx().px(durationMs)
-                val res = jedis.set(keyLeaderLease, json.encodeToString(renewed), params)
-                return if (res == "OK") renewed else null
-            }
-            return null
-        }
-    }
-
-    override fun release(nodeId: String, fencingToken: Long): Boolean {
-        pool.resource.use { jedis ->
-            val current = getCurrentLease()
-            if (current != null && current.leaderId == nodeId && current.fencingToken == fencingToken) {
-                jedis.del(keyLeaderLease)
-                return true
-            }
-            return false
-        }
-    }
-
-    override fun tryAcquireLock(key: String, durationMs: Long): Boolean {
-        return pool.resource.use { jedis ->
-            val params = redis.clients.jedis.params.SetParams().nx().px(durationMs)
-            val res = jedis.set("scheduler:lock:$key", "LOCKED", params)
-            res == "OK"
-        }
-    }
-
-    override fun releaseLock(key: String): Boolean {
-        return pool.resource.use { jedis ->
-            jedis.del("scheduler:lock:$key") > 0
         }
     }
 

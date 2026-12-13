@@ -1,6 +1,5 @@
 package com.tarashor.scheduler
 
-import com.tarashor.scheduler.cluster.InMemoryLeaseStore
 import com.tarashor.scheduler.coordinator.SchedulerCoordinator
 import com.tarashor.scheduler.coordinator.service.DefaultWorkerReconciliationService
 import com.tarashor.scheduler.core.model.*
@@ -19,13 +18,11 @@ class StatelessCoordinatorTest {
     @Test
     fun `test multiple active-active stateless coordinators schedule without duplicate executions`() = runBlocking {
         val sharedStorage = InMemorySchedulerStorage()
-        val sharedLeaseStore = InMemoryLeaseStore()
         val sharedTaskQueue = InMemoryTaskQueue()
 
         // 1. Launch two peer stateless coordinator pods concurrently
         val coordPod1 = SchedulerCoordinator(
             coordinatorId = "coord-pod-1",
-            leaseStore = sharedLeaseStore,
             outboxStore = sharedStorage,
             reconciliationService = DefaultWorkerReconciliationService(sharedStorage, sharedStorage, sharedTaskQueue),
             taskQueue = sharedTaskQueue,
@@ -33,7 +30,6 @@ class StatelessCoordinatorTest {
         )
         val coordPod2 = SchedulerCoordinator(
             coordinatorId = "coord-pod-2",
-            leaseStore = sharedLeaseStore,
             outboxStore = sharedStorage,
             reconciliationService = DefaultWorkerReconciliationService(sharedStorage, sharedStorage, sharedTaskQueue),
             taskQueue = sharedTaskQueue,
@@ -74,14 +70,12 @@ class StatelessCoordinatorTest {
     }
 
     @Test
-    fun `test seamless zero-downtime failover between stateless coordinator peers`() = runBlocking {
+    fun `active coordinator publishes series after its peer stops`() = runBlocking {
         val sharedStorage = InMemorySchedulerStorage()
-        val sharedLeaseStore = InMemoryLeaseStore()
         val sharedTaskQueue = InMemoryTaskQueue()
 
         val pod1 = SchedulerCoordinator(
             coordinatorId = "pod-1",
-            leaseStore = sharedLeaseStore,
             outboxStore = sharedStorage,
             reconciliationService = DefaultWorkerReconciliationService(sharedStorage, sharedStorage, sharedTaskQueue),
             taskQueue = sharedTaskQueue,
@@ -89,7 +83,6 @@ class StatelessCoordinatorTest {
         )
         val pod2 = SchedulerCoordinator(
             coordinatorId = "pod-2",
-            leaseStore = sharedLeaseStore,
             outboxStore = sharedStorage,
             reconciliationService = DefaultWorkerReconciliationService(sharedStorage, sharedStorage, sharedTaskQueue),
             taskQueue = sharedTaskQueue,
@@ -99,7 +92,6 @@ class StatelessCoordinatorTest {
         pod1.start()
         pod2.start()
 
-        // Crash pod 1 immediately
         pod1.stop()
 
         val task = TaskSpec(taskId = "failover-series-run", target = TaskTarget.Simulate(durationMs = 10)).toJobExecution()
