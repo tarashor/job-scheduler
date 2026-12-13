@@ -1,7 +1,7 @@
-package com.tarashor.scheduler.service
+package com.tarashor.scheduler.worker.service
 
 import com.tarashor.scheduler.core.model.TaskStatus
-import com.tarashor.scheduler.core.model.TaskExecutionResult
+import com.tarashor.scheduler.worker.TaskExecutionResult
 import com.tarashor.scheduler.core.model.TaskInstance
 import com.tarashor.scheduler.queue.TaskQueue
 import com.tarashor.scheduler.storage.RunHistoryStore

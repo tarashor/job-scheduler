@@ -14,12 +14,11 @@ import kotlin.math.min
 import kotlin.math.pow
 import kotlin.random.Random
 
-class RedisStorage(private val pool: JedisPool) : SchedulerStorage, TaskQueue {
+class RedisStorage(private val pool: JedisPool) : TaskQueue, WorkerRegistry {
     private val logger = LoggerFactory.getLogger(RedisStorage::class.java)
     private val json = Json { ignoreUnknownKeys = true }
 
     // Keys
-    private val keyTaskInstances = "scheduler:instances"
     private val keyWorkers = "scheduler:workers"
     private val numShards = 16
     private val normalQueueKeys = List(numShards) { "scheduler:queue:ready:$it" }
@@ -37,7 +36,6 @@ class RedisStorage(private val pool: JedisPool) : SchedulerStorage, TaskQueue {
     private val claimLeaseMs = 60_000L
     private val queueRoundRobin = java.util.concurrent.atomic.AtomicInteger(0)
     private val keyDlq = "scheduler:queue:dlq"
-    private val keyOutbox = "scheduler:outbox"
 
     private fun getShardKey(taskInstanceId: String, priority: TaskPriority): String {
         val shardId = (taskInstanceId.hashCode() and 0x7FFFFFFF) % numShards
@@ -249,25 +247,6 @@ class RedisStorage(private val pool: JedisPool) : SchedulerStorage, TaskQueue {
         pool.resource.use { it.hlen(keyDlq).toInt() }
     }
 
-    override fun saveTaskInstance(instance: TaskInstance) {
-        pool.resource.use { it.hset(keyTaskInstances, instance.taskInstanceId, json.encodeToString(instance)) }
-    }
-
-    override fun getTaskInstance(taskInstanceId: String): TaskInstance? {
-        pool.resource.use {
-            val raw = it.hget(keyTaskInstances, taskInstanceId) ?: return null
-            return json.decodeFromString(raw)
-        }
-    }
-
-    override fun findActiveTaskInstances(): List<TaskInstance> {
-        pool.resource.use {
-            return it.hgetAll(keyTaskInstances).values
-                .map { raw -> json.decodeFromString<TaskInstance>(raw) }
-                .filter { inst -> inst.status in setOf(TaskStatus.QUEUED, TaskStatus.RUNNING, TaskStatus.RETRYING) }
-        }
-    }
-
     override fun upsertWorker(worker: WorkerInfo) {
         pool.resource.use { it.hset(keyWorkers, worker.workerId, json.encodeToString(worker)) }
     }
@@ -286,43 +265,4 @@ class RedisStorage(private val pool: JedisPool) : SchedulerStorage, TaskQueue {
                 .sortedBy { w -> w.workerId }
         }
     }
-
-    // --- OUTBOX STORE ---
-    override fun saveOutboxEvent(event: OutboxEvent) {
-        pool.resource.use { it.hset(keyOutbox, event.eventId, json.encodeToString(event)) }
-    }
-
-    override fun fetchPendingOutboxEvents(limit: Int): List<OutboxEvent> {
-        return pool.resource.use { jedis ->
-            jedis.hgetAll(keyOutbox).values
-                .map { json.decodeFromString<OutboxEvent>(it) }
-                .filter { it.status == OutboxStatus.PENDING }
-                .sortedBy { it.createdAtEpochMs }
-                .take(limit)
-        }
-    }
-
-    override fun markOutboxDispatched(eventId: String, dispatchedAtEpochMs: Long) {
-        pool.resource.use { jedis ->
-            val raw = jedis.hget(keyOutbox, eventId) ?: return
-            val current = json.decodeFromString<OutboxEvent>(raw)
-            val updated = current.copy(status = OutboxStatus.DISPATCHED, dispatchedAtEpochMs = dispatchedAtEpochMs)
-            jedis.hset(keyOutbox, eventId, json.encodeToString(updated))
-        }
-    }
-
-    // --- QUEUE STORE & TASK STORE ---
-    private val queueStore = InMemoryQueueStore()
-    private val taskStore = InMemoryTaskStore()
-
-    override fun saveQueue(queue: QueueSpec) = queueStore.saveQueue(queue)
-    override fun getQueue(queueId: String): QueueSpec? = queueStore.getQueue(queueId)
-    override fun listQueues(): List<QueueSpec> = queueStore.listQueues()
-    override fun deleteQueue(queueId: String): Boolean = queueStore.deleteQueue(queueId)
-
-    override fun saveTask(task: TaskSpec) = taskStore.saveTask(task)
-    override fun getTask(taskId: String): TaskSpec? = taskStore.getTask(taskId)
-    override fun listTasks(queueId: String?, status: TaskStatus?, limit: Int): List<TaskSpec> = taskStore.listTasks(queueId, status, limit)
-    override fun deleteTask(taskId: String): Boolean = taskStore.deleteTask(taskId)
-    override fun purgeQueue(queueId: String): Int = taskStore.purgeQueue(queueId)
 }

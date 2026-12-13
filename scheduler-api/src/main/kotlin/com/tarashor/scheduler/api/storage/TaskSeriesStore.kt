@@ -1,7 +1,8 @@
-package com.tarashor.scheduler.storage
+package com.tarashor.scheduler.api.storage
 
 import com.tarashor.scheduler.core.model.OutboxEvent
-import com.tarashor.scheduler.core.model.TaskSeries
+import com.tarashor.scheduler.api.model.TaskSeries
+import com.tarashor.scheduler.storage.TASK_SERIES_EVENT
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import java.sql.Connection

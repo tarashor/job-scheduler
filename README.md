@@ -107,8 +107,9 @@ sequenceDiagram
 
     alt Разове або відкладене завдання
         Client->>API: POST /api/tasks
-        API->>PG: Зберегти завдання й стан виконання
+        API->>PG: Зберегти завдання, стан виконання й подію Outbox
         API->>Redis: Поставити завдання в чергу
+        API->>PG: Позначити подію DISPATCHED
         API-->>Client: 201 Created, TaskSpec
     else Серія повторних запусків
         Client->>API: POST /api/tasks/series
@@ -220,7 +221,7 @@ Redis 7
 
 1. Для `POST /api/tasks/series` PostgreSQL зберігає `cloud_task_series`, записи в `cloud_tasks` і `task_instances` та події в `outbox_events` в одній транзакції. Повторний запит за тим самим `seriesId` повертає збережений план.
 2. Кожна репліка координатора приблизно кожні 500 мс читає до 100 очікуваних подій серій за цикл. Lua-скрипт записує маркер доставки разом із завданням у Redis. Після успішної публікації координатор позначає подію `DISPATCHED`.
-3. Разове `POST /api/tasks` зберігає стан і ставить завдання в чергу безпосередньо в межах запиту. Транзакційний шлях PostgreSQL з Outbox описаний для серій.
+3. Разове `POST /api/tasks` зберігає стан і подію Outbox у PostgreSQL, ставить завдання в Redis і підтверджує доставку в межах запиту. Координатори автоматично публікують очікувані події серій.
 
 ### Канонічна архітектура «Database-per-Microservice»
 
@@ -234,7 +235,7 @@ Redis 7
 
 ## 4. Моделі даних та сховища (Де що зберігається)
 
-Доменні типи визначені у [Models.kt](scheduler-common/src/main/kotlin/com/tarashor/scheduler/core/model/Models.kt) та серіалізуються через `kotlinx.serialization`. Більшість SQL-таблиць зберігає ключі для пошуку, а решту моделі — в полі `json_data`.
+Моделі виконання й обміну між сервісами визначені у [Models.kt](scheduler-common/src/main/kotlin/com/tarashor/scheduler/core/model/Models.kt), а моделі каталогу й запитів API — у [TaskModels.kt](scheduler-api/src/main/kotlin/com/tarashor/scheduler/api/model/TaskModels.kt). Обидва набори серіалізуються через `kotlinx.serialization`. Більшість SQL-таблиць зберігає ключі для пошуку, а решту моделі — в полі `json_data`.
 
 ### Діаграма сутностей (Entity Relationship Diagram)
 
@@ -303,21 +304,21 @@ erDiagram
 
 ### Матриця фізичного зберігання: Де що зберігається
 
-| Дані | [Redis 7](scheduler-common/src/main/kotlin/com/tarashor/scheduler/storage/RedisStorage.kt) | [PostgreSQL 16](scheduler-common/src/main/kotlin/com/tarashor/scheduler/storage/PostgresStores.kt) | [In-memory](scheduler-common/src/main/kotlin/com/tarashor/scheduler/storage/InMemoryStores.kt) | Патерн доступу |
-| :--- | :--- | :--- | :--- | :--- |
-| Готові й захоплені завдання | ZSET та хеші `scheduler:queue:*` | — | `InMemoryTaskQueue` | Redis Lua за часом і пріоритетом |
-| `TaskInstance`, стан виконання | `scheduler:instances` у режимі лише Redis | `task_instances` у Compose | Мапа за ID | Пошук за `instance_id` і читання разом із `cloud_tasks` |
-| `QueueSpec` і `TaskSpec` | Адаптери в пам’яті процесу в режимі лише Redis | `queues` і `cloud_tasks` | Мапи за ID | Точкове читання та список завдань за чергою й станом |
-| `TaskSeries` | Маркери доставки, план зберігається в PostgreSQL у Compose | `cloud_task_series` | Локальний стан сервісу | Повторний запит за `seriesId` повертає збережений план |
-| `OutboxEvent` | `scheduler:outbox` в адаптері Redis | `outbox_events` для серій | Мапа за ID | Опитування `PENDING`, підтвердження `DISPATCHED` |
-| `WorkerInfo` | `scheduler:workers` | — | Мапа воркерів | Періодичні heartbeats |
-| `DeadLetterEntry` | Хеш `scheduler:queue:dlq` | — | Мапа за ID | Список і повторний запуск за ID запису |
+| Дані | [Redis 7](scheduler-common/src/main/kotlin/com/tarashor/scheduler/storage/RedisStorage.kt) | [PostgreSQL 16](scheduler-common/src/main/kotlin/com/tarashor/scheduler/storage/PostgresStores.kt) | Патерн доступу |
+| :--- | :--- | :--- | :--- |
+| Готові й захоплені завдання | ZSET та хеші `scheduler:queue:*` | — | Redis Lua за часом і пріоритетом |
+| `TaskInstance`, стан виконання | — | `task_instances` | Пошук за `instance_id` і читання разом із `cloud_tasks` |
+| `QueueSpec` і `TaskSpec` | — | `queues` і `cloud_tasks` | Точкове читання та список завдань за чергою й станом |
+| `TaskSeries` | Маркери доставки запусків | `cloud_task_series` | Повторний запит за `seriesId` повертає збережений план |
+| `OutboxEvent` | — | `outbox_events` | Координатор опитує `PENDING` для серій, API підтверджує доставку разових завдань |
+| `WorkerInfo` | `scheduler:workers` | — | Періодичні heartbeats |
+| `DeadLetterEntry` | Хеш `scheduler:queue:dlq` | — | Список і повторний запуск за ID запису |
 
 ---
 
 ### SQL DDL Схеми таблиць у PostgreSQL
 
-Таблиці й індекси ініціалізують адаптери в [PostgresStores.kt](scheduler-common/src/main/kotlin/com/tarashor/scheduler/storage/PostgresStores.kt).
+Спільну схему виконань і Outbox ініціалізує [PostgresStores.kt](scheduler-common/src/main/kotlin/com/tarashor/scheduler/storage/PostgresStores.kt). Таблиці каталогу завдань, черг і серій ініціалізує API через [PostgresCatalogStores.kt](scheduler-api/src/main/kotlin/com/tarashor/scheduler/api/storage/PostgresCatalogStores.kt).
 
 ```sql
 -- 1. Каталог черг
@@ -478,7 +479,7 @@ Redis обслуговує диспетчеризацію, а PostgreSQL збе�
 ```mermaid
 flowchart TD
     Client["Клієнт"] --> API["scheduler-api"]
-    API -->|"Разове завдання · стан"| PG[("PostgreSQL")]
+    API -->|"Разове завдання · стан і Outbox"| PG[("PostgreSQL")]
     API -->|"Разове завдання · постановка"| Queue[("Redis · пріоритетні ZSET")]
     API -->|"Серія · одна транзакція"| Outbox["PostgreSQL · серія, запуски та Outbox"]
     Outbox -->|"PENDING"| Coord["Диспетчери координаторів"]
@@ -516,7 +517,7 @@ flowchart LR
 
     API <-->|"Каталог і серії"| Tasks
     API -->|"Створення стану й читання результатів"| History
-    API -->|"Транзакція серії"| Events
+    API -->|"Події разових завдань і транзакції серій"| Events
     API <-->|"Разові завдання й операції DLQ"| Ready
     API -->|"Читання стану воркерів"| Registry
 
@@ -584,16 +585,13 @@ job-scheduler/
 ├── docker/
 │   ├── Dockerfile                         # Gradle-збірка і таргети api, coordinator, worker
 │   └── api-proxy.conf                     # Nginx і DNS-виявлення реплік API
-├── scheduler-common/                      # Домен, прикладні сервіси та сховища
+├── scheduler-common/                      # Спільні моделі, черга та адаптери сховищ
 │   └── src/main/kotlin/com/tarashor/scheduler/
-│       ├── core/model/Models.kt            # TaskSpec, TaskSeries, TaskInstance, QueueSpec
-│       ├── queue/TaskQueue.kt              # Порт черги, пріоритети та InMemoryTaskQueue
-│       ├── service/CloudTaskService.kt     # Разові завдання, серії, Run Now та видалення
-│       ├── service/ExecutionCompletionService.kt  # Стан виконання й повтори
+│       ├── core/model/Models.kt            # TaskInstance, OutboxEvent, WorkerInfo
+│       ├── queue/TaskQueue.kt              # Порт черги та порядок вибору пріоритетів
 │       └── storage/
 │           ├── RedisStorage.kt             # Черга, лізи захоплень і реєстр воркерів
-│           ├── PostgresStores.kt           # Метадані, стан і Outbox у PostgreSQL
-│           ├── TaskSeriesStore.kt          # Транзакційний запис серії й Outbox
+│           ├── PostgresStores.kt           # Стан виконання й Outbox у PostgreSQL
 │           └── StorageFactory.kt           # Вибір адаптерів за середовищем
 ├── scheduler-coordinator/                 # Outbox і відновлення завдань
 │   └── src/main/kotlin/com/tarashor/scheduler/
@@ -604,12 +602,16 @@ job-scheduler/
 │   ├── src/main/kotlin/com/tarashor/scheduler/api/
 │   │   ├── TaskController.kt                # Черги, завдання, серії та mock-ціль
 │   │   ├── ApiController.kt                 # Стан кластера, воркери, DLQ
-│   │   └── DashboardController.kt
+│   │   ├── DashboardController.kt
+│   │   ├── model/TaskModels.kt              # Завдання, черги, форми серій
+│   │   ├── service/CloudTaskService.kt      # Подання, серії, Run Now і видалення
+│   │   └── storage/                         # Каталог і транзакційний запис серій
 │   └── src/main/resources/static/index.html
 └── scheduler-worker/                      # Виконання готових завдань
     └── src/main/kotlin/com/tarashor/scheduler/worker/
         ├── WorkerConfig.kt                 # Місткість та резервні слоти
         ├── WorkerNode.kt                   # Pull-цикл, heartbeats і ACK
+        ├── service/ExecutionCompletionService.kt  # Результати виконання й повтори
         └── TaskRunner.kt                   # HTTP, Shell і симуляція
 ```
 
@@ -654,7 +656,7 @@ Compose підключає [файл конфігурації](docker/api-proxy.
 
 ### Варіант B: Локальний запуск через Gradle
 
-Потрібні JDK 21 і спільні сховища для всіх трьох процесів. Для цього варіанта запустіть у Compose лише Redis і PostgreSQL, а порт `8080` залиште для локального API.
+Потрібні JDK 21, спільний Redis і спільна база PostgreSQL для API, координаторів і воркерів. Запустіть Redis і PostgreSQL у Compose, а порт `8080` залиште для локального API.
 
 ```bash
 docker compose up -d redis postgres
@@ -673,7 +675,7 @@ export POSTGRES_DB=scheduler POSTGRES_USER=scheduler POSTGRES_PASSWORD=scheduler
 WORKER_ID=worker-alpha ./gradlew :scheduler-worker:bootRun
 ```
 
-Для запуску з PostgreSQL потрібно також вказати `REDIS_HOST`. Без налаштувань Redis і PostgreSQL кожен процес використовує власну чергу й сховище в пам’яті. Для наскрізного запуску в кількох процесах налаштуйте спільну чергу Redis.
+Кожен сервіс потребує `REDIS_HOST` і налаштувань PostgreSQL. Замість `POSTGRES_HOST` можна вказати JDBC-адресу через `POSTGRES_JDBC_URL` або `POSTGRES_URL`. Сервіс перевіряє з’єднання з обома сховищами під час старту й завершує запуск із помилкою, якщо бракує налаштувань або сховище недоступне.
 
 ---
 
@@ -893,15 +895,17 @@ curl -fsS -X POST http://localhost:8080/api/mock/target \
 ./gradlew test
 ```
 
-SQLite використовується лише в тестах JDBC-сховищ. Тестова база в пам’яті перевіряє транзакції, а тимчасовий файл дає змогу перевірити збереження Outbox після повторного відкриття.
+Адаптери черги та сховищ у пам’яті доступні через [тестові фікстури](scheduler-common/src/testFixtures/kotlin/com/tarashor/scheduler) і дають змогу запускати тести без Redis і PostgreSQL. SQLite використовується в тестах JDBC-сховищ для перевірки транзакцій і збереження Outbox після повторного відкриття бази.
 
 | Тестовий клас | Що перевіряється |
 | :--- | :--- |
 | **`CloudTaskServiceTest`** | Каталог черг, створення, дедуплікація, Run Now і видалення на in-memory сховищі. |
 | **`TaskQueueAndDLQTest`** | Пріоритети, повтори, DLQ, відновлення прострочених захоплень та захист від застарілого ACK. |
-| **`PostgresStoresTest`** | Перевірки JDBC-адаптерів на SQLite, включно з rollback, повторним поданням серії та збереженням Outbox після повторного відкриття бази. Реальний PostgreSQL використовується в перевірках через Compose. |
+| **`PostgresStoresTest`** | Історія виконання та збереження Outbox після повторного відкриття тестової бази. |
+| **`PostgresCatalogStoresTest`** | Каталог черг і завдань, атомарність запису серії й повторне подання того самого плану. |
 | **`ApiApplicationTest`** | REST-контракти черг, разових завдань, серій, стану кластера і mock-цілі. |
-| **`EndToEndSchedulerTest`** | Виконання повторів і відновлення завдань після зникнення воркера. |
+| **`EndToEndSchedulerTest`** | Виконання завдань і відновлення після зникнення воркера. |
+| **`TaskSeriesEndToEndTest`** | Подання серії в API, публікація через координатор і виконання воркером. |
 | **`TransactionalOutboxTest`** | Диспетчеризація очікуваних подій Outbox у чергу в пам’яті. |
 | **`StatelessCoordinatorTest`** | Дедуплікація запусків за кількох активних реплік і публікація після зупинки однієї репліки. |
 | **`WorkerApplicationTest`** | Зарезервований терміновий слот під час виконання фонового завдання. |

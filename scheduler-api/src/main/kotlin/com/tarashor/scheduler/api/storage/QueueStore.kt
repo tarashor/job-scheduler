@@ -1,6 +1,6 @@
-package com.tarashor.scheduler.storage
+package com.tarashor.scheduler.api.storage
 
-import com.tarashor.scheduler.core.model.QueueSpec
+import com.tarashor.scheduler.api.model.QueueSpec
 
 /**
  * Domain Port for persisting and configuring Cloud Tasks Queues.

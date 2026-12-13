@@ -1,9 +1,8 @@
-package com.tarashor.scheduler
+package com.tarashor.scheduler.api.service
 
-import com.tarashor.scheduler.core.model.*
-import com.tarashor.scheduler.queue.InMemoryTaskQueue
-import com.tarashor.scheduler.service.DefaultCloudTaskService
-import com.tarashor.scheduler.storage.InMemorySchedulerStorage
+import com.tarashor.scheduler.api.model.*
+import com.tarashor.scheduler.api.storage.inMemoryApiStorage
+import com.tarashor.scheduler.core.model.TaskStatus
 import kotlinx.coroutines.runBlocking
 import org.junit.jupiter.api.Test
 import kotlin.test.*
@@ -12,9 +11,12 @@ class CloudTaskServiceTest {
 
     @Test
     fun `test queue lifecycle - create, pause, resume, purge, stats`() = runBlocking {
-        val storage = InMemorySchedulerStorage()
-        val queue = InMemoryTaskQueue()
-        val service = DefaultCloudTaskService(storage, storage, storage, storage, queue)
+        val storage = inMemoryApiStorage()
+        val shared = storage.shared
+        val service = DefaultCloudTaskService(
+            storage.queueStore, storage.taskStore, shared.runHistoryStore, shared.outboxStore,
+            shared.taskQueue, storage.taskSeriesStore
+        )
 
         // 1. Create custom queue
         val queueSpec = QueueSpec(
@@ -62,9 +64,12 @@ class CloudTaskServiceTest {
 
     @Test
     fun `test task creation, deduplication, force-run, and cancellation`() = runBlocking {
-        val storage = InMemorySchedulerStorage()
-        val queue = InMemoryTaskQueue()
-        val service = DefaultCloudTaskService(storage, storage, storage, storage, queue)
+        val storage = inMemoryApiStorage()
+        val shared = storage.shared
+        val service = DefaultCloudTaskService(
+            storage.queueStore, storage.taskStore, shared.runHistoryStore, shared.outboxStore,
+            shared.taskQueue, storage.taskSeriesStore
+        )
 
         val futureTime = System.currentTimeMillis() + 600_000L // 10 minutes in future
 

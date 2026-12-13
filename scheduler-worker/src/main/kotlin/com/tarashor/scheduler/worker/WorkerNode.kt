@@ -2,8 +2,8 @@ package com.tarashor.scheduler.worker
 
 import com.tarashor.scheduler.core.model.*
 import com.tarashor.scheduler.queue.TaskQueue
-import com.tarashor.scheduler.service.DefaultExecutionCompletionService
-import com.tarashor.scheduler.service.ExecutionCompletionService
+import com.tarashor.scheduler.worker.service.DefaultExecutionCompletionService
+import com.tarashor.scheduler.worker.service.ExecutionCompletionService
 import com.tarashor.scheduler.storage.RunHistoryStore
 import com.tarashor.scheduler.storage.WorkerRegistry
 import kotlinx.coroutines.*

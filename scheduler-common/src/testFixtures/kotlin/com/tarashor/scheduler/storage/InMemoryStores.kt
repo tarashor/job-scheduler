@@ -1,6 +1,7 @@
 package com.tarashor.scheduler.storage
 
 import com.tarashor.scheduler.core.model.*
+import com.tarashor.scheduler.queue.InMemoryTaskQueue
 import java.util.concurrent.ConcurrentHashMap
 
 class InMemoryOutboxStore : OutboxStore {
@@ -42,36 +43,14 @@ class InMemoryWorkerRegistry : WorkerRegistry {
     override fun listWorkers(): List<WorkerInfo> = workers.values.sortedBy { it.workerId }
 }
 
-class InMemoryQueueStore : QueueStore {
-    private val queues = ConcurrentHashMap<String, QueueSpec>()
-    init {
-        queues["default"] = QueueSpec(queueId = "default")
-    }
-    override fun saveQueue(queue: QueueSpec) { queues[queue.queueId] = queue }
-    override fun getQueue(queueId: String): QueueSpec? = queues[queueId]
-    override fun listQueues(): List<QueueSpec> = queues.values.sortedBy { it.queueId }
-    override fun deleteQueue(queueId: String): Boolean = queues.remove(queueId) != null
-}
+class InMemorySchedulerStorage :
+    RunHistoryStore by InMemoryRunHistoryStore(),
+    WorkerRegistry by InMemoryWorkerRegistry(),
+    OutboxStore by InMemoryOutboxStore()
 
-class InMemoryTaskStore : TaskStore {
-    private val tasks = ConcurrentHashMap<String, TaskSpec>()
-    override fun saveTask(task: TaskSpec) { tasks[task.taskId] = task }
-    override fun getTask(taskId: String): TaskSpec? = tasks[taskId]
-    override fun listTasks(queueId: String?, status: TaskStatus?, limit: Int): List<TaskSpec> {
-        return tasks.values
-            .filter { (queueId == null || it.queueId == queueId) && (status == null || it.status == status) }
-            .sortedByDescending { it.createdAtEpochMs }
-            .take(limit)
-    }
-    override fun deleteTask(taskId: String): Boolean = tasks.remove(taskId) != null
-    override fun purgeQueue(queueId: String): Int {
-        val toRemove = tasks.values.filter { it.queueId == queueId && it.status in setOf(TaskStatus.QUEUED, TaskStatus.SCHEDULED) }
-        toRemove.forEach { tasks.remove(it.taskId) }
-        return toRemove.size
-    }
-}
-
-class InMemorySchedulerStorage : SchedulerStorage by CompositeSchedulerStorage(
+fun inMemoryStorageBundle(): StorageBundle = StorageBundle(
+    taskQueue = InMemoryTaskQueue(),
     runHistoryStore = InMemoryRunHistoryStore(),
-    workerRegistry = InMemoryWorkerRegistry()
+    workerRegistry = InMemoryWorkerRegistry(),
+    outboxStore = InMemoryOutboxStore()
 )

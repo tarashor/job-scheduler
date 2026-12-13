@@ -1,15 +1,15 @@
-package com.tarashor.scheduler.service
+package com.tarashor.scheduler.api.service
 
-import com.tarashor.scheduler.core.model.*
+import com.tarashor.scheduler.api.model.*
+import com.tarashor.scheduler.core.model.OutboxEvent
+import com.tarashor.scheduler.core.model.TaskStatus
 import com.tarashor.scheduler.queue.TaskQueue
 import com.tarashor.scheduler.storage.OutboxStore
-import com.tarashor.scheduler.storage.QueueStore
+import com.tarashor.scheduler.api.storage.QueueStore
 import com.tarashor.scheduler.storage.RunHistoryStore
-import com.tarashor.scheduler.storage.TaskSeriesStore
-import com.tarashor.scheduler.storage.TaskStore
+import com.tarashor.scheduler.api.storage.TaskSeriesStore
+import com.tarashor.scheduler.api.storage.TaskStore
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.slf4j.LoggerFactory
 import java.util.UUID
@@ -45,12 +45,9 @@ class DefaultCloudTaskService(
     private val runHistoryStore: RunHistoryStore,
     private val outboxStore: OutboxStore,
     private val taskQueue: TaskQueue,
-    private val taskSeriesStore: TaskSeriesStore? = null
+    private val taskSeriesStore: TaskSeriesStore
 ) : CloudTaskService {
     private val logger = LoggerFactory.getLogger(DefaultCloudTaskService::class.java)
-    private data class LocalSeries(val series: TaskSeries, var nextRun: Int = 0)
-    private val localSeries = mutableMapOf<String, LocalSeries>()
-    private val localSeriesLock = Mutex()
 
     override fun createQueue(queue: QueueSpec): QueueSpec {
         queueStore.saveQueue(queue)
@@ -202,17 +199,7 @@ class DefaultCloudTaskService(
                 seriesId = request.seriesId
             )
         }
-        val planned = TaskSeries(request.seriesId, runs)
-        taskSeriesStore?.let { return@withContext it.saveSeries(planned) }
-
-        localSeriesLock.withLock {
-            val saved = localSeries.getOrPut(request.seriesId) { LocalSeries(planned) }
-            while (saved.nextRun < saved.series.runs.size) {
-                createTask(queueId, saved.series.runs[saved.nextRun])
-                saved.nextRun++
-            }
-            saved.series
-        }
+        taskSeriesStore.saveSeries(TaskSeries(request.seriesId, runs))
     }
 
     private fun getOrCreateQueue(queueId: String): QueueSpec = queueStore.getQueue(queueId)

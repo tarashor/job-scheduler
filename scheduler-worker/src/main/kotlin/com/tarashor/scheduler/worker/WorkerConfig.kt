@@ -10,18 +10,17 @@ import java.util.UUID
 @Configuration
 class WorkerConfig {
 
-    private val storageBundle: StorageBundle by lazy {
-        StorageFactory.createWorkerStorageFromEnv()
-    }
+    @Bean
+    fun storageBundle(): StorageBundle = StorageFactory.createFromEnv("WorkerRunHistoryPool", 10).shared
 
     @Bean
-    fun taskQueue(): TaskQueue = storageBundle.taskQueue
+    fun taskQueue(storageBundle: StorageBundle): TaskQueue = storageBundle.taskQueue
 
     @Bean
-    fun workerRegistry(): WorkerRegistry = storageBundle.workerRegistry
+    fun workerRegistry(storageBundle: StorageBundle): WorkerRegistry = storageBundle.workerRegistry
 
     @Bean
-    fun runHistoryStore(): RunHistoryStore = storageBundle.runHistoryStore
+    fun runHistoryStore(storageBundle: StorageBundle): RunHistoryStore = storageBundle.runHistoryStore
 
     @Bean
     fun taskRunner(@Value("\${MOCK_TASK_TARGET_URL:}") mockTargetUrl: String): TaskRunner =

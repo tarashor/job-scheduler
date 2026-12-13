@@ -1,12 +1,14 @@
 package com.tarashor.scheduler.api
 
-import com.tarashor.scheduler.core.model.*
-import com.tarashor.scheduler.service.CloudTaskService
+import com.tarashor.scheduler.api.storage.ApiStorage
+import com.tarashor.scheduler.api.model.TaskSpec
+import com.tarashor.scheduler.api.service.CloudTaskService
 import kotlinx.coroutines.runBlocking
 import org.junit.jupiter.api.Test
 import org.springframework.beans.factory.annotation.Autowired
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc
 import org.springframework.boot.test.context.SpringBootTest
+import org.springframework.test.context.bean.override.convention.TestBean
 import org.springframework.http.MediaType
 import org.springframework.test.web.servlet.MockMvc
 import org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*
@@ -15,6 +17,9 @@ import org.springframework.test.web.servlet.result.MockMvcResultMatchers.*
 @SpringBootTest
 @AutoConfigureMockMvc
 class ApiApplicationTest {
+
+    @TestBean(methodName = "com.tarashor.scheduler.api.storage.InMemoryCatalogStoresKt#inMemoryApiStorage", enforceOverride = true)
+    private lateinit var apiStorage: ApiStorage
 
     @Autowired
     private lateinit var mockMvc: MockMvc

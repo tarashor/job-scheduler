@@ -1,7 +1,6 @@
 package com.tarashor.scheduler.worker
 
 import com.tarashor.scheduler.core.model.TaskAction
-import com.tarashor.scheduler.core.model.TaskExecutionResult
 import com.tarashor.scheduler.core.model.TaskInstance
 import com.tarashor.scheduler.core.model.TaskPriority
 import com.tarashor.scheduler.queue.InMemoryTaskQueue

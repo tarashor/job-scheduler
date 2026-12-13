@@ -4,7 +4,6 @@ import com.tarashor.scheduler.coordinator.SchedulerCoordinator
 import com.tarashor.scheduler.coordinator.service.DefaultWorkerReconciliationService
 import com.tarashor.scheduler.core.model.*
 import com.tarashor.scheduler.queue.InMemoryTaskQueue
-import com.tarashor.scheduler.service.DefaultCloudTaskService
 import com.tarashor.scheduler.storage.*
 import com.tarashor.scheduler.worker.WorkerNode
 import kotlinx.coroutines.delay
@@ -15,45 +14,6 @@ import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 
 class EndToEndSchedulerTest {
-
-    @Test
-    fun `test repeated tasks run end to end`() = runBlocking {
-        val storage = InMemorySchedulerStorage()
-        val taskQueue = InMemoryTaskQueue()
-
-        val coordinator = SchedulerCoordinator(
-            coordinatorId = "master-test",
-            outboxStore = storage,
-            reconciliationService = DefaultWorkerReconciliationService(storage, storage, taskQueue),
-            taskQueue = taskQueue,
-            tickIntervalMs = 200
-        )
-        coordinator.start()
-
-        val worker = WorkerNode(
-            workerId = "worker-1",
-            capacity = 2,
-            taskQueue = taskQueue,
-            workerRegistry = storage,
-            runHistoryStore = storage,
-            heartbeatIntervalMs = 500
-        )
-        worker.start()
-
-        val service = DefaultCloudTaskService(storage, storage, storage, storage, taskQueue)
-        val task = TaskSpec(target = TaskTarget.Simulate(durationMs = 10))
-        val series = service.scheduleSeries("default", TaskSeriesRequest("end-to-end", task, 3, 50))
-
-        kotlinx.coroutines.withTimeout(5_000) {
-            while (series.runs.any { storage.getTaskInstance(it.taskId)?.status != TaskStatus.COMPLETED }) {
-                delay(50)
-            }
-        }
-        assertEquals(3, series.runs.size)
-
-        worker.stop()
-        coordinator.stop()
-    }
 
     @Test
     fun `test dead worker detection and task reclamation`() = runBlocking {
@@ -141,14 +101,13 @@ class EndToEndSchedulerTest {
         )
         statelessWorker.start()
 
-        val cloudStorage = InMemorySchedulerStorage()
-        val service = DefaultCloudTaskService(cloudStorage, cloudStorage, historyStore, cloudStorage, taskQueue)
-        val task = service.createTask("default", TaskSpec(target = TaskTarget.Simulate(durationMs = 10)))
+        val task = TaskInstance(executionId = "decoupled-task", jobId = "default", action = TaskAction.Simulate(10))
+        taskQueue.enqueue(task)
 
         kotlinx.coroutines.withTimeout(5_000) {
-            while (historyStore.getTaskInstance(task.taskId)?.status != TaskStatus.COMPLETED) delay(50)
+            while (historyStore.getTaskInstance(task.executionId)?.status != TaskStatus.COMPLETED) delay(50)
         }
-        val completed = assertNotNull(historyStore.getTaskInstance(task.taskId))
+        val completed = assertNotNull(historyStore.getTaskInstance(task.executionId))
         assertEquals("stateless-worker-1", completed.assignedWorkerId)
 
         statelessWorker.stop()

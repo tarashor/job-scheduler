@@ -1,8 +1,9 @@
 package com.tarashor.scheduler.api
 
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties
-import com.tarashor.scheduler.core.model.*
-import com.tarashor.scheduler.service.CloudTaskService
+import com.tarashor.scheduler.api.model.*
+import com.tarashor.scheduler.core.model.TaskStatus
+import com.tarashor.scheduler.api.service.CloudTaskService
 import kotlinx.coroutines.runBlocking
 import org.slf4j.LoggerFactory
 import org.springframework.http.HttpStatus

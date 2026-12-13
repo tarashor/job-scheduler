@@ -1,7 +1,7 @@
 package com.tarashor.scheduler.worker
 
+import com.tarashor.scheduler.storage.StorageBundle
 import com.tarashor.scheduler.core.model.TaskAction
-import com.tarashor.scheduler.core.model.TaskExecutionResult
 import com.tarashor.scheduler.core.model.TaskInstance
 import com.tarashor.scheduler.core.model.TaskPriority
 import com.tarashor.scheduler.queue.InMemoryTaskQueue
@@ -13,12 +13,16 @@ import kotlinx.coroutines.withTimeoutOrNull
 import org.junit.jupiter.api.Test
 import org.springframework.beans.factory.annotation.Autowired
 import org.springframework.boot.test.context.SpringBootTest
+import org.springframework.test.context.bean.override.convention.TestBean
 import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 
 @SpringBootTest
 class WorkerApplicationTest {
+
+    @TestBean(methodName = "com.tarashor.scheduler.storage.InMemoryStoresKt#inMemoryStorageBundle", enforceOverride = true)
+    private lateinit var storageBundle: StorageBundle
 
     @Autowired
     private lateinit var workerNode: WorkerNode

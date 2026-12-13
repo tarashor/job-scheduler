@@ -1,11 +1,10 @@
 package com.tarashor.scheduler.api
 
 import com.tarashor.scheduler.queue.TaskQueue
-import com.tarashor.scheduler.service.CloudTaskService
-import com.tarashor.scheduler.service.DefaultCloudTaskService
+import com.tarashor.scheduler.api.service.CloudTaskService
+import com.tarashor.scheduler.api.service.DefaultCloudTaskService
 import com.tarashor.scheduler.storage.RunHistoryStore
-import com.tarashor.scheduler.storage.StorageBundle
-import com.tarashor.scheduler.storage.StorageFactory
+import com.tarashor.scheduler.api.storage.ApiStorage
 import com.tarashor.scheduler.storage.WorkerRegistry
 import kotlinx.serialization.json.Json
 import org.springframework.context.annotation.Bean
@@ -18,30 +17,30 @@ import org.springframework.web.servlet.config.annotation.WebMvcConfigurer
 @Configuration
 class ApiConfig : WebMvcConfigurer {
 
-    private val storageBundle: StorageBundle by lazy {
-        StorageFactory.createApiStorageFromEnv()
-    }
+    @Bean
+    fun apiStorage(): ApiStorage = ApiStorage.createFromEnv()
 
     @Bean
-    fun runHistoryStore(): RunHistoryStore = storageBundle.runHistoryStore
+    fun runHistoryStore(apiStorage: ApiStorage): RunHistoryStore = apiStorage.shared.runHistoryStore
 
     @Bean
-    fun workerRegistry(): WorkerRegistry = storageBundle.workerRegistry
+    fun workerRegistry(apiStorage: ApiStorage): WorkerRegistry = apiStorage.shared.workerRegistry
 
     @Bean
-    fun taskQueue(): TaskQueue = storageBundle.taskQueue
+    fun taskQueue(apiStorage: ApiStorage): TaskQueue = apiStorage.shared.taskQueue
 
     @Bean
     fun cloudTaskService(
+        apiStorage: ApiStorage,
         runHistoryStore: RunHistoryStore,
         taskQueue: TaskQueue
     ): CloudTaskService = DefaultCloudTaskService(
-        queueStore = storageBundle.storage,
-        taskStore = storageBundle.storage,
+        queueStore = apiStorage.queueStore,
+        taskStore = apiStorage.taskStore,
         runHistoryStore = runHistoryStore,
-        outboxStore = storageBundle.storage,
+        outboxStore = apiStorage.shared.outboxStore,
         taskQueue = taskQueue,
-        taskSeriesStore = storageBundle.taskSeriesStore
+        taskSeriesStore = apiStorage.taskSeriesStore
     )
 
     override fun configureMessageConverters(converters: MutableList<HttpMessageConverter<*>>) {

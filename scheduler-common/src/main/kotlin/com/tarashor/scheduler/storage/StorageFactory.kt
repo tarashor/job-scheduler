@@ -1,144 +1,80 @@
 package com.tarashor.scheduler.storage
 
-import com.tarashor.scheduler.queue.InMemoryTaskQueue
 import com.tarashor.scheduler.queue.TaskQueue
 import org.slf4j.LoggerFactory
 import redis.clients.jedis.JedisPool
+import javax.sql.DataSource
 
-data class StorageBundle(
-    val storage: SchedulerStorage,
+class StorageBundle(
     val taskQueue: TaskQueue,
-    val runHistoryStore: RunHistoryStore = storage,
-    val workerRegistry: WorkerRegistry = storage,
-    val outboxStore: OutboxStore = storage,
-    val taskSeriesStore: TaskSeriesStore? = null
-)
+    val runHistoryStore: RunHistoryStore,
+    val workerRegistry: WorkerRegistry,
+    val outboxStore: OutboxStore,
+    private val closeResources: () -> Unit = {}
+) : AutoCloseable {
+    override fun close() = closeResources()
+}
+
+class RuntimeStorage(val shared: StorageBundle, val dataSource: DataSource) : AutoCloseable {
+    override fun close() = shared.close()
+}
 
 object StorageFactory {
     private val logger = LoggerFactory.getLogger(StorageFactory::class.java)
 
+    fun createFromEnv(poolName: String, defaultMaxPoolSize: Int): RuntimeStorage {
+        val redisHost = requireNotNull(System.getenv("REDIS_HOST")?.takeIf { it.isNotBlank() }) {
+            "REDIS_HOST must be set. Redis provides the task queue and worker registry."
+        }
+        val pgUrl = requireNotNull(getPostgresJdbcUrl()) {
+            "Set POSTGRES_HOST, POSTGRES_JDBC_URL, or POSTGRES_URL. PostgreSQL stores task metadata and execution state."
+        }
+        require(pgUrl.startsWith("jdbc:postgresql:")) { "PostgreSQL requires a jdbc:postgresql: URL." }
+        val redisPort = System.getenv("REDIS_PORT")?.toIntOrNull() ?: 6379
+        val pgUser = System.getenv("POSTGRES_USER") ?: "postgres"
+        val pgPass = System.getenv("POSTGRES_PASSWORD") ?: "postgres"
+        val maxPoolSize = System.getenv("POSTGRES_MAX_POOL_SIZE")?.toIntOrNull() ?: defaultMaxPoolSize
+
+        val redisPool = JedisPool(redisHost, redisPort)
+        try {
+            redisPool.resource.use { jedis ->
+                check(jedis.ping() == "PONG") { "Redis did not respond to PING." }
+            }
+            val dataSource = PostgresDataSourceFactory.createDataSource(pgUrl, pgUser, pgPass, maxPoolSize, poolName)
+            try {
+                initializeSharedSchema(dataSource)
+                val redisStorage = RedisStorage(redisPool)
+                logger.info("Initialized Redis task queue and PostgreSQL storage for $poolName")
+                val shared = StorageBundle(
+                    taskQueue = redisStorage,
+                    runHistoryStore = PostgresRunHistoryStore(dataSource),
+                    workerRegistry = redisStorage,
+                    outboxStore = PostgresOutboxStore(dataSource)
+                ) {
+                    try {
+                        dataSource.close()
+                    } finally {
+                        redisPool.close()
+                    }
+                }
+                return RuntimeStorage(shared, dataSource)
+            } catch (e: Exception) {
+                dataSource.close()
+                throw e
+            }
+        } catch (e: Exception) {
+            redisPool.close()
+            throw e
+        }
+    }
+
     private fun getPostgresJdbcUrl(): String? {
-        val direct = System.getenv("POSTGRES_JDBC_URL") ?: System.getenv("POSTGRES_URL")
-        if (!direct.isNullOrBlank()) return direct
-        val host = System.getenv("POSTGRES_HOST")
-        if (!host.isNullOrBlank()) {
-            val port = System.getenv("POSTGRES_PORT") ?: "5432"
-            val db = System.getenv("POSTGRES_DB") ?: "scheduler"
-            return "jdbc:postgresql://$host:$port/$db"
-        }
-        return null
-    }
-
-    /**
-     * Creates storage tailored for the scheduler-api microservice.
-     * Uses PostgreSQL for task metadata when configured.
-     */
-    fun createApiStorageFromEnv(): StorageBundle {
-        val baseBundle = createFromEnv()
-        val pgUrl = getPostgresJdbcUrl()
-
-        if (!pgUrl.isNullOrBlank()) {
-            val pgUser = System.getenv("POSTGRES_USER") ?: "postgres"
-            val pgPass = System.getenv("POSTGRES_PASSWORD") ?: "postgres"
-            val maxPool = System.getenv("POSTGRES_MAX_POOL_SIZE")?.toIntOrNull() ?: 15
-            logger.info("API: using PostgreSQL task storage at $pgUrl (poolSize=$maxPool)")
-
-            val ds = PostgresDataSourceFactory.createDataSource(pgUrl, pgUser, pgPass, maxPoolSize = maxPool, poolName = "ApiPostgresPool")
-            initializePostgresCloudTaskSchema(ds)
-            val runStore = PostgresRunHistoryStore(ds)
-            val queueStore = PostgresQueueStore(ds)
-            val taskStore = PostgresTaskStore(ds)
-
-            val composite = CompositeSchedulerStorage(
-                runHistoryStore = runStore,
-                workerRegistry = baseBundle.workerRegistry,
-                queueStore = queueStore,
-                taskStore = taskStore
-            )
-            return StorageBundle(
-                storage = composite,
-                taskQueue = baseBundle.taskQueue,
-                runHistoryStore = runStore,
-                taskSeriesStore = JdbcTaskSeriesStore { ds.connection }
-            )
-        }
-
-        return baseBundle
-    }
-
-    /**
-     * Creates storage tailored for the stateless scheduler-worker microservice.
-     * Shares PostgreSQL execution state with the API and coordinators.
-     */
-    fun createWorkerStorageFromEnv(): StorageBundle {
-        val baseBundle = createFromEnv()
-        val pgUrl = getPostgresJdbcUrl()
-
-        if (!pgUrl.isNullOrBlank()) {
-            val pgUser = System.getenv("POSTGRES_USER") ?: "postgres"
-            val pgPass = System.getenv("POSTGRES_PASSWORD") ?: "postgres"
-            val maxPool = System.getenv("POSTGRES_MAX_POOL_SIZE")?.toIntOrNull() ?: 10
-            logger.info("Worker: sharing PostgreSQL RunHistoryStore at $pgUrl (poolSize=$maxPool)")
-
-            val dataSource = PostgresDataSourceFactory.createDataSource(
-                jdbcUrl = pgUrl,
-                user = pgUser,
-                password = pgPass,
-                maxPoolSize = maxPool,
-                poolName = "WorkerRunHistoryPool"
-            )
-            return baseBundle.copy(runHistoryStore = PostgresRunHistoryStore(dataSource))
-        }
-
-        return baseBundle
-    }
-
-    /**
-     * Creates storage tailored for the scheduler-coordinator microservice.
-     */
-    fun createCoordinatorStorageFromEnv(): StorageBundle {
-        val baseBundle = createFromEnv()
-        val pgUrl = getPostgresJdbcUrl()
-
-        if (!pgUrl.isNullOrBlank()) {
-            val pgUser = System.getenv("POSTGRES_USER") ?: "postgres"
-            val pgPass = System.getenv("POSTGRES_PASSWORD") ?: "postgres"
-            val maxPool = System.getenv("POSTGRES_MAX_POOL_SIZE")?.toIntOrNull() ?: 10
-            logger.info("Coordinator: using PostgreSQL task history and outbox at $pgUrl")
-
-            val ds = PostgresDataSourceFactory.createDataSource(pgUrl, pgUser, pgPass, maxPoolSize = maxPool, poolName = "CoordinatorPostgresPool")
-            initializePostgresCloudTaskSchema(ds)
-            return baseBundle.copy(
-                runHistoryStore = PostgresRunHistoryStore(ds),
-                outboxStore = PostgresOutboxStore(ds)
-            )
-        }
-
-        return baseBundle
-    }
-
-    private fun createFromEnv(): StorageBundle {
-        val redisHost = System.getenv("REDIS_HOST")
-        if (!redisHost.isNullOrBlank()) {
-            val redisPort = System.getenv("REDIS_PORT")?.toIntOrNull() ?: 6379
-            logger.info("Initializing Redis storage at $redisHost:$redisPort (16-shard task queue, claim leases and worker registry)")
-            val pool = JedisPool(redisHost, redisPort)
-            val redisStorage = RedisStorage(pool)
-            return StorageBundle(
-                storage = redisStorage,
-                taskQueue = redisStorage
-            )
-        }
-
-        require(getPostgresJdbcUrl() == null) {
-            "REDIS_HOST must be set when PostgreSQL is configured. Redis provides the task queue and worker coordination."
-        }
-
-        logger.info("Initializing in-memory storage (default)")
-        val inMemory = InMemorySchedulerStorage()
-        return StorageBundle(
-            storage = inMemory,
-            taskQueue = InMemoryTaskQueue()
-        )
+        val direct = System.getenv("POSTGRES_JDBC_URL")?.takeIf { it.isNotBlank() }
+            ?: System.getenv("POSTGRES_URL")?.takeIf { it.isNotBlank() }
+        if (direct != null) return direct
+        val host = System.getenv("POSTGRES_HOST")?.takeIf { it.isNotBlank() } ?: return null
+        val port = System.getenv("POSTGRES_PORT") ?: "5432"
+        val database = System.getenv("POSTGRES_DB") ?: "scheduler"
+        return "jdbc:postgresql://$host:$port/$database"
     }
 }

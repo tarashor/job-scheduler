@@ -1,7 +1,6 @@
 package com.tarashor.scheduler.worker
 
 import com.tarashor.scheduler.core.model.JobAction
-import com.tarashor.scheduler.core.model.TaskExecutionResult
 import com.tarashor.scheduler.core.model.TaskInstance
 import kotlinx.coroutines.*
 import org.slf4j.LoggerFactory

@@ -50,7 +50,7 @@ class StatelessCoordinatorTest {
         )
         worker.start()
 
-        val task = TaskSpec(taskId = "series-run", target = TaskTarget.Simulate(durationMs = 10)).toJobExecution()
+        val task = TaskInstance(executionId = "series-run", jobId = "default", action = TaskAction.Simulate(durationMs = 10))
         sharedStorage.saveOutboxEvent(OutboxEvent(
             eventId = "test-series-event",
             aggregateType = TASK_SERIES_EVENT,
@@ -94,7 +94,7 @@ class StatelessCoordinatorTest {
 
         pod1.stop()
 
-        val task = TaskSpec(taskId = "failover-series-run", target = TaskTarget.Simulate(durationMs = 10)).toJobExecution()
+        val task = TaskInstance(executionId = "failover-series-run", jobId = "default", action = TaskAction.Simulate(durationMs = 10))
         sharedStorage.saveOutboxEvent(OutboxEvent(
             eventId = "failover-series-event",
             aggregateType = TASK_SERIES_EVENT,

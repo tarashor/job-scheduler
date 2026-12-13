@@ -11,21 +11,21 @@ import java.util.UUID
 @Configuration
 class CoordinatorConfig {
 
-    private val storageBundle: StorageBundle by lazy {
-        StorageFactory.createCoordinatorStorageFromEnv()
-    }
+    @Bean
+    fun storageBundle(): StorageBundle = StorageFactory.createFromEnv("CoordinatorPostgresPool", 10).shared
 
     @Bean
-    fun runHistoryStore(): RunHistoryStore = storageBundle.runHistoryStore
+    fun runHistoryStore(storageBundle: StorageBundle): RunHistoryStore = storageBundle.runHistoryStore
 
     @Bean
-    fun workerRegistry(): WorkerRegistry = storageBundle.workerRegistry
+    fun workerRegistry(storageBundle: StorageBundle): WorkerRegistry = storageBundle.workerRegistry
 
     @Bean
-    fun taskQueue(): TaskQueue = storageBundle.taskQueue
+    fun taskQueue(storageBundle: StorageBundle): TaskQueue = storageBundle.taskQueue
 
     @Bean
     fun schedulerCoordinator(
+        storageBundle: StorageBundle,
         @Value("\${COORDINATOR_ID:}") envCoordinatorId: String,
         runHistoryStore: RunHistoryStore,
         workerRegistry: WorkerRegistry,
