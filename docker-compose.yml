@@ -66,14 +66,14 @@ services:
         condition: service_healthy
 
   # -------------------------------------------------------------
-  # Microservice 2: Active Master Coordinator (Stateless Node 1)
+  # Microservice 2: Active Coordinators (Stateless Peers)
   # -------------------------------------------------------------
-  scheduler-coordinator-1:
+  scheduler-coordinator:
+    scale: 2
     build:
       context: .
       dockerfile: docker/Dockerfile
       target: coordinator
-    container_name: scheduler-coordinator-primary
     environment:
       - REDIS_HOST=redis
       - REDIS_PORT=6379
@@ -82,31 +82,6 @@ services:
       - POSTGRES_DB=scheduler
       - POSTGRES_USER=scheduler
       - POSTGRES_PASSWORD=scheduler_secret
-      - COORDINATOR_ID=coordinator-primary
-    depends_on:
-      redis:
-        condition: service_healthy
-      postgres:
-        condition: service_healthy
-
-  # -------------------------------------------------------------
-  # Microservice 2b: Active Coordinator (Stateless Peer Node 2)
-  # -------------------------------------------------------------
-  scheduler-coordinator-2:
-    build:
-      context: .
-      dockerfile: docker/Dockerfile
-      target: coordinator
-    container_name: scheduler-coordinator-standby
-    environment:
-      - REDIS_HOST=redis
-      - REDIS_PORT=6379
-      - POSTGRES_HOST=postgres
-      - POSTGRES_PORT=5432
-      - POSTGRES_DB=scheduler
-      - POSTGRES_USER=scheduler
-      - POSTGRES_PASSWORD=scheduler_secret
-      - COORDINATOR_ID=coordinator-standby
     depends_on:
       redis:
         condition: service_healthy
