@@ -22,10 +22,16 @@ class WorkerNode(
     private val taskRunner: TaskRunner = DefaultTaskRunner(),
     private val completionService: ExecutionCompletionService? = null,
     private val heartbeatIntervalMs: Long = 2_000,
-    val prefetchLookaheadMs: Long = 5_000,
-    val timingWheel: HashedTimingWheel = HashedTimingWheel(tickDurationMs = 20L),
-    private val onTaskCompleted: (suspend (TaskInstance, TaskExecutionResult) -> Unit)? = null
+    private val onTaskCompleted: (suspend (TaskInstance, TaskExecutionResult) -> Unit)? = null,
+    private val urgentReservedSlots: Int = 0,
+    private val cloudTasksOnly: Boolean = false
 ) {
+    init {
+        require(urgentReservedSlots == 0 || urgentReservedSlots in 1 until capacity) {
+            "Urgent slots must be non-negative and leave at least one shared worker slot"
+        }
+    }
+
     // Backward-compatible constructor for monolithic/composite storage
     constructor(
         workerId: String,
@@ -34,7 +40,6 @@ class WorkerNode(
         storage: SchedulerStorage,
         taskRunner: TaskRunner = DefaultTaskRunner(),
         heartbeatIntervalMs: Long = 2_000,
-        prefetchLookaheadMs: Long = 5_000,
         onTaskCompleted: (suspend (TaskInstance, TaskExecutionResult) -> Unit)? = null
     ) : this(
         workerId = workerId,
@@ -44,8 +49,6 @@ class WorkerNode(
         runHistoryStore = storage,
         taskRunner = taskRunner,
         heartbeatIntervalMs = heartbeatIntervalMs,
-        prefetchLookaheadMs = prefetchLookaheadMs,
-        timingWheel = HashedTimingWheel(tickDurationMs = 20L),
         onTaskCompleted = onTaskCompleted
     )
     private val logger = LoggerFactory.getLogger("Worker-$workerId")
@@ -67,8 +70,7 @@ class WorkerNode(
 
     fun start() {
         if (!isRunning.compareAndSet(false, true)) return
-        logger.info("Worker '$workerId' starting with capacity $capacity and HashedTimingWheel")
-        timingWheel.start()
+        logger.info("Worker '$workerId' starting with capacity $capacity")
 
         // 1. Heartbeat loop
         scope.launch {
@@ -105,26 +107,11 @@ class WorkerNode(
     }
 
     private suspend fun workerLoop(slot: Int) {
+        val urgentOnly = slot <= urgentReservedSlots
         while (isRunning.get()) {
             try {
-                if (currentLoad.get() >= capacity) {
-                    delay(50)
-                    continue
-                }
-
-                val task = taskQueue.poll(lookaheadMs = prefetchLookaheadMs, maxWaitMs = 1000)
-                if (task != null) {
-                    val delayMs = task.scheduledAtEpochMs - System.currentTimeMillis()
-                    if (delayMs <= 0L) {
-                        processTask(task)
-                    } else {
-                        // Pre-reserve capacity slot and schedule into HashedTimingWheel
-                        currentLoad.incrementAndGet()
-                        timingWheel.schedule(task.taskInstanceId, task.scheduledAtEpochMs) {
-                            executeTaskCore(task)
-                        }
-                    }
-                }
+                val task = taskQueue.poll(maxWaitMs = 1000, urgentOnly = urgentOnly) ?: continue
+                processTask(task)
             } catch (e: CancellationException) {
                 break
             } catch (e: Exception) {
@@ -136,10 +123,20 @@ class WorkerNode(
 
     private suspend fun processTask(task: TaskInstance) {
         currentLoad.incrementAndGet()
-        executeTaskCore(task)
+        try {
+            executeTask(task)
+        } finally {
+            activeTasks.remove(task.taskInstanceId)
+            currentLoad.decrementAndGet()
+        }
     }
 
-    private suspend fun executeTaskCore(task: TaskInstance) {
+    private suspend fun executeTask(task: TaskInstance) {
+        if (cloudTasksOnly && task.triggerSource != "CLOUD_TASKS") {
+            runHistoryStore?.saveTaskInstance(task.copy(status = TaskStatus.CANCELLED, completedAtEpochMs = System.currentTimeMillis()))
+            taskQueue.ack(task)
+            return
+        }
         val runningTask = task.copy(
             status = TaskStatus.RUNNING,
             assignedWorkerId = workerId,
@@ -162,9 +159,6 @@ class WorkerNode(
             )
         }
 
-        activeTasks.remove(runningTask.taskInstanceId)
-        currentLoad.decrementAndGet()
-
         // State transitions and retry policy have one owner. In a standalone
         // worker this is the shared local service; when a coordinator callback
         // is supplied, that callback is the owner instead.
@@ -173,6 +167,7 @@ class WorkerNode(
         } else {
             onTaskCompleted?.invoke(runningTask, result)
         }
+        taskQueue.ack(runningTask)
     }
 
     fun stop() {
@@ -187,7 +182,6 @@ class WorkerNode(
                 activeTaskIds = emptySet()
             )
             workerRegistry.upsertWorker(deadInfo)
-            timingWheel.stop()
             scope.cancel()
         }
     }

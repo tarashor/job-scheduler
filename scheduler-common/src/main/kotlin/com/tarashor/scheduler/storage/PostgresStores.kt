@@ -2,6 +2,7 @@ package com.tarashor.scheduler.storage
 
 import com.tarashor.scheduler.cluster.LeaseStore
 import com.tarashor.scheduler.core.model.*
+import com.tarashor.scheduler.queue.DispatchOrder
 import com.tarashor.scheduler.queue.TaskQueue
 import com.zaxxer.hikari.HikariConfig
 import com.zaxxer.hikari.HikariDataSource
@@ -12,6 +13,8 @@ import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import org.slf4j.LoggerFactory
 import java.sql.Connection
+import java.sql.ResultSet
+import java.util.UUID
 import javax.sql.DataSource
 import kotlin.math.min
 import kotlin.math.pow
@@ -62,6 +65,7 @@ class PostgresSchedulerStorage(
 
     init {
         initSchema()
+        initializePostgresCloudTaskSchema(dataSource)
     }
 
     private fun getConnection(): Connection = dataSource.connection
@@ -138,31 +142,6 @@ class PostgresSchedulerStorage(
 
                 stmt.execute(
                     """
-                    CREATE TABLE IF NOT EXISTS queues (
-                        queue_id VARCHAR(255) PRIMARY KEY,
-                        state VARCHAR(50) NOT NULL,
-                        json_data TEXT NOT NULL,
-                        created_at BIGINT NOT NULL
-                    );
-                    """.trimIndent()
-                )
-
-                stmt.execute(
-                    """
-                    CREATE TABLE IF NOT EXISTS cloud_tasks (
-                        task_id VARCHAR(255) PRIMARY KEY,
-                        queue_id VARCHAR(255) NOT NULL,
-                        status VARCHAR(50) NOT NULL,
-                        schedule_time BIGINT NOT NULL,
-                        created_at BIGINT NOT NULL,
-                        json_data TEXT NOT NULL
-                    );
-                    """.trimIndent()
-                )
-                stmt.execute("CREATE INDEX IF NOT EXISTS idx_cloud_tasks_queue_sched ON cloud_tasks(queue_id, status, schedule_time ASC);")
-
-                stmt.execute(
-                    """
                     CREATE TABLE IF NOT EXISTS cluster_leases (
                         lease_name VARCHAR(255) PRIMARY KEY,
                         leader_id VARCHAR(255) NOT NULL,
@@ -199,6 +178,7 @@ class PostgresSchedulerStorage(
 
     override fun saveOutboxEvent(event: OutboxEvent) = outbox.saveOutboxEvent(event)
     override fun fetchPendingOutboxEvents(limit: Int): List<OutboxEvent> = outbox.fetchPendingOutboxEvents(limit)
+    override fun fetchPendingSeriesEvents(limit: Int): List<OutboxEvent> = outbox.fetchPendingSeriesEvents(limit)
     override fun markOutboxDispatched(eventId: String, dispatchedAtEpochMs: Long) =
         outbox.markOutboxDispatched(eventId, dispatchedAtEpochMs)
 
@@ -651,10 +631,15 @@ class PostgresOutboxStore(
         }
     }
 
-    override fun fetchPendingOutboxEvents(limit: Int): List<OutboxEvent> {
+    override fun fetchPendingOutboxEvents(limit: Int): List<OutboxEvent> = fetchPendingEvents(limit, seriesOnly = false)
+
+    override fun fetchPendingSeriesEvents(limit: Int): List<OutboxEvent> = fetchPendingEvents(limit, seriesOnly = true)
+
+    private fun fetchPendingEvents(limit: Int, seriesOnly: Boolean): List<OutboxEvent> {
         val list = mutableListOf<OutboxEvent>()
+        val filter = if (seriesOnly) "AND event_id LIKE 'task-series:%'" else ""
         getConnection().use { conn ->
-            conn.prepareStatement("SELECT json_data FROM outbox_events WHERE status = 'PENDING' ORDER BY created_at ASC LIMIT ?").use { stmt ->
+            conn.prepareStatement("SELECT json_data FROM outbox_events WHERE status = 'PENDING' $filter ORDER BY created_at ASC LIMIT ?").use { stmt ->
                 stmt.setInt(1, limit)
                 val rs = stmt.executeQuery()
                 while (rs.next()) {
@@ -666,18 +651,19 @@ class PostgresOutboxStore(
     }
 
     override fun markOutboxDispatched(eventId: String, dispatchedAtEpochMs: Long) {
-        val current = fetchPendingOutboxEvents(1000).find { it.eventId == eventId }
-        val updatedPayload = current?.copy(
-            status = OutboxStatus.DISPATCHED,
-            dispatchedAtEpochMs = dispatchedAtEpochMs
-        )?.let { json.encodeToString(it) }
-
         getConnection().use { conn ->
+            val current = conn.prepareStatement("SELECT json_data FROM outbox_events WHERE event_id = ? AND status = 'PENDING'").use { stmt ->
+                stmt.setString(1, eventId)
+                stmt.executeQuery().use { rows ->
+                    if (rows.next()) json.decodeFromString<OutboxEvent>(rows.getString(1)) else return
+                }
+            }
+            val updated = current.copy(status = OutboxStatus.DISPATCHED, dispatchedAtEpochMs = dispatchedAtEpochMs)
             conn.prepareStatement(
-                "UPDATE outbox_events SET status = 'DISPATCHED', dispatched_at = ?, json_data = COALESCE(?, json_data) WHERE event_id = ?"
+                "UPDATE outbox_events SET status = 'DISPATCHED', dispatched_at = ?, json_data = ? WHERE event_id = ? AND status = 'PENDING'"
             ).use { stmt ->
                 stmt.setLong(1, dispatchedAtEpochMs)
-                if (updatedPayload != null) stmt.setString(2, updatedPayload) else stmt.setNull(2, java.sql.Types.VARCHAR)
+                stmt.setString(2, json.encodeToString(updated))
                 stmt.setString(3, eventId)
                 stmt.executeUpdate()
             }
@@ -687,6 +673,50 @@ class PostgresOutboxStore(
     override fun close() {
         if (dataSource is HikariDataSource) {
             dataSource.close()
+        }
+    }
+}
+
+internal fun initializePostgresCloudTaskSchema(dataSource: DataSource) {
+    dataSource.connection.use { conn ->
+        conn.autoCommit = false
+        try {
+            conn.createStatement().use { stmt ->
+                // Multiple API and coordinator replicas can initialize the same database at startup.
+                if (conn.metaData.databaseProductName.equals("PostgreSQL", ignoreCase = true)) {
+                    stmt.execute("SELECT pg_advisory_xact_lock(hashtextextended('job-scheduler.cloud-task-schema', 0))")
+                }
+                stmt.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS queues (
+                        queue_id VARCHAR(255) PRIMARY KEY,
+                        state VARCHAR(50) NOT NULL,
+                        json_data TEXT NOT NULL,
+                        created_at BIGINT NOT NULL
+                    )
+                    """.trimIndent()
+                )
+                stmt.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS cloud_tasks (
+                        task_id VARCHAR(255) PRIMARY KEY,
+                        queue_id VARCHAR(255) NOT NULL,
+                        status VARCHAR(50) NOT NULL,
+                        schedule_time BIGINT NOT NULL,
+                        created_at BIGINT NOT NULL,
+                        json_data TEXT NOT NULL
+                    )
+                    """.trimIndent()
+                )
+                stmt.execute("CREATE INDEX IF NOT EXISTS idx_cloud_tasks_queue_sched ON cloud_tasks(queue_id, status, schedule_time ASC)")
+                stmt.execute(
+                    "CREATE TABLE IF NOT EXISTS cloud_task_series (series_id VARCHAR(64) PRIMARY KEY, json_data TEXT NOT NULL)"
+                )
+            }
+            conn.commit()
+        } catch (e: Exception) {
+            conn.rollback()
+            throw e
         }
     }
 }
@@ -765,6 +795,37 @@ class PostgresTaskStore(
 ) : TaskStore {
     private val json = Json { ignoreUnknownKeys = true }
     private fun getConnection(): Connection = dataSource.connection
+    private val executionJsonExpression = getConnection().use { conn ->
+        if (conn.metaData.databaseProductName.equals("PostgreSQL", ignoreCase = true)) {
+            "CAST(execution.json_data AS jsonb)"
+        } else {
+            "execution.json_data"
+        }
+    }
+    private val taskWithExecution = """
+        FROM cloud_tasks AS task
+        LEFT JOIN task_instances AS execution
+            ON execution.instance_id = task.task_id
+            AND execution.run_id = task.task_id
+            AND $executionJsonExpression ->> 'jobId' = task.queue_id
+            AND $executionJsonExpression ->> 'triggerSource' = 'CLOUD_TASKS'
+    """.trimIndent()
+
+    private fun readTask(row: ResultSet): TaskSpec {
+        val task = json.decodeFromString<TaskSpec>(row.getString("task_json"))
+        val executionJson = row.getString("execution_json") ?: return task
+        val execution = json.decodeFromString<TaskInstance>(executionJson)
+        return task.copy(
+            status = execution.status,
+            attempt = execution.attempt,
+            scheduledAtEpochMs = execution.scheduledAtEpochMs,
+            dispatchedAtEpochMs = execution.startedAtEpochMs,
+            completedAtEpochMs = execution.completedAtEpochMs,
+            assignedWorkerId = execution.assignedWorkerId,
+            responseOutput = execution.output,
+            lastError = execution.error
+        )
+    }
 
     override fun saveTask(task: TaskSpec) {
         val payload = json.encodeToString(task)
@@ -793,11 +854,13 @@ class PostgresTaskStore(
 
     override fun getTask(taskId: String): TaskSpec? {
         getConnection().use { conn ->
-            conn.prepareStatement("SELECT json_data FROM cloud_tasks WHERE task_id = ?").use { stmt ->
+            conn.prepareStatement(
+                "SELECT task.json_data AS task_json, execution.json_data AS execution_json $taskWithExecution WHERE task.task_id = ?"
+            ).use { stmt ->
                 stmt.setString(1, taskId)
                 val rs = stmt.executeQuery()
                 if (rs.next()) {
-                    return json.decodeFromString<TaskSpec>(rs.getString("json_data"))
+                    return readTask(rs)
                 }
             }
         }
@@ -807,10 +870,13 @@ class PostgresTaskStore(
     override fun listTasks(queueId: String?, status: TaskStatus?, limit: Int): List<TaskSpec> {
         val list = mutableListOf<TaskSpec>()
         val conditions = mutableListOf<String>()
-        if (!queueId.isNullOrBlank()) conditions.add("queue_id = ?")
-        if (status != null) conditions.add("status = ?")
+        if (!queueId.isNullOrBlank()) conditions.add("task.queue_id = ?")
+        if (status != null) conditions.add("COALESCE(execution.status, task.status) = ?")
         val whereClause = if (conditions.isNotEmpty()) "WHERE " + conditions.joinToString(" AND ") else ""
-        val sql = "SELECT json_data FROM cloud_tasks $whereClause ORDER BY created_at DESC LIMIT ?"
+        val sql = """
+            SELECT task.json_data AS task_json, execution.json_data AS execution_json
+            $taskWithExecution $whereClause ORDER BY task.created_at DESC LIMIT ?
+        """.trimIndent()
 
         getConnection().use { conn ->
             conn.prepareStatement(sql).use { stmt ->
@@ -820,7 +886,7 @@ class PostgresTaskStore(
                 stmt.setInt(paramIdx, limit)
                 val rs = stmt.executeQuery()
                 while (rs.next()) {
-                    list.add(json.decodeFromString<TaskSpec>(rs.getString("json_data")))
+                    list.add(readTask(rs))
                 }
             }
         }
@@ -838,7 +904,14 @@ class PostgresTaskStore(
 
     override fun purgeQueue(queueId: String): Int {
         getConnection().use { conn ->
-            conn.prepareStatement("DELETE FROM cloud_tasks WHERE queue_id = ? AND status IN ('QUEUED', 'SCHEDULED')").use { stmt ->
+            conn.prepareStatement(
+                """
+                DELETE FROM cloud_tasks WHERE task_id IN (
+                    SELECT task.task_id $taskWithExecution
+                    WHERE task.queue_id = ? AND COALESCE(execution.status, task.status) IN ('QUEUED', 'SCHEDULED', 'RETRYING')
+                )
+                """.trimIndent()
+            ).use { stmt ->
                 stmt.setString(1, queueId)
                 return stmt.executeUpdate()
             }
@@ -856,9 +929,15 @@ class PostgresTaskQueue(
     private val logger = LoggerFactory.getLogger(PostgresTaskQueue::class.java)
     private val json = Json { ignoreUnknownKeys = true }
     private val dlq = java.util.concurrent.ConcurrentHashMap<String, DeadLetterEntry>()
+    private val claimLeaseMs = 60_000L
+    private val dispatchOrder = DispatchOrder()
+
+    override suspend fun enqueueSeriesRun(event: OutboxEvent) {
+        // The series transaction already inserted this run into the PostgreSQL task queue.
+    }
 
     override suspend fun enqueue(task: TaskInstance) = withContext(Dispatchers.IO) {
-        val queued = task.copy(status = TaskStatus.QUEUED)
+        val queued = task.copy(status = TaskStatus.QUEUED, claimToken = null)
         val payload = json.encodeToString(queued)
         dataSource.connection.use { conn ->
             conn.prepareStatement(
@@ -884,7 +963,7 @@ class PostgresTaskQueue(
         logger.info("Enqueued task instance '${task.taskInstanceId}' into PostgreSQL TaskQueue for ${task.scheduledAtEpochMs}ms")
     }
 
-    override suspend fun poll(lookaheadMs: Long, maxWaitMs: Long): TaskInstance? = withContext(Dispatchers.IO) {
+    override suspend fun poll(lookaheadMs: Long, maxWaitMs: Long, urgentOnly: Boolean): TaskInstance? = withContext(Dispatchers.IO) {
         val deadline = System.currentTimeMillis() + maxWaitMs
         while (System.currentTimeMillis() <= deadline) {
             val threshold = System.currentTimeMillis() + lookaheadMs
@@ -893,7 +972,18 @@ class PostgresTaskQueue(
                 try {
                     val isPostgres = conn.metaData.databaseProductName.contains("PostgreSQL", ignoreCase = true)
                     val lockClause = if (isPostgres) "FOR UPDATE SKIP LOCKED" else ""
-                    val selectSql = "SELECT instance_id, json_data FROM task_instances WHERE status IN ('QUEUED', 'RETRYING') AND scheduled_at <= ? ORDER BY scheduled_at ASC LIMIT 1 $lockClause"
+                    val jsonExpression = if (isPostgres) "CAST(json_data AS jsonb)" else "json_data"
+                    val priority = "COALESCE($jsonExpression ->> 'priority', 'NORMAL')"
+                    val priorityOrder = dispatchOrder.next(urgentOnly).withIndex().joinToString(" ") { (index, value) ->
+                        "WHEN '${value.name}' THEN $index"
+                    }
+                    val restriction = if (urgentOnly) "AND $priority = 'URGENT'" else ""
+                    val selectSql = """
+                        SELECT instance_id, json_data FROM task_instances
+                        WHERE status IN ('QUEUED', 'RETRYING') AND scheduled_at <= ? $restriction
+                        ORDER BY CASE $priority $priorityOrder ELSE 3 END, scheduled_at ASC
+                        LIMIT 1 $lockClause
+                    """.trimIndent()
 
                     var chosenId: String? = null
                     var chosenTask: TaskInstance? = null
@@ -917,7 +1007,7 @@ class PostgresTaskQueue(
                             uStmt.executeUpdate()
                         }
                         conn.commit()
-                        return@withContext runningTask
+                        return@withContext runningTask.copy(claimToken = UUID.randomUUID().toString())
                     }
                     conn.commit()
                 } catch (e: Exception) {
@@ -928,6 +1018,48 @@ class PostgresTaskQueue(
             delay(min(50L, maxWaitMs))
         }
         return@withContext null
+    }
+
+    override suspend fun reapExpired(limit: Int): Int = withContext(Dispatchers.IO) {
+        val cutoff = System.currentTimeMillis() - claimLeaseMs
+        dataSource.connection.use { conn ->
+            conn.autoCommit = false
+            var reclaimed = 0
+            try {
+                val sql = "SELECT instance_id, json_data FROM task_instances WHERE status = 'RUNNING' ORDER BY scheduled_at ASC LIMIT ? FOR UPDATE SKIP LOCKED"
+                conn.prepareStatement(sql).use { select ->
+                    select.setInt(1, limit)
+                    val rs = select.executeQuery()
+                    while (rs.next()) {
+                        val instance = json.decodeFromString<TaskInstance>(rs.getString("json_data"))
+                        if ((instance.startedAtEpochMs ?: Long.MAX_VALUE) <= cutoff) {
+                            val queued = instance.copy(
+                                status = TaskStatus.QUEUED,
+                                assignedWorkerId = null,
+                                startedAtEpochMs = null,
+                                lastHeartbeatEpochMs = null,
+                                claimToken = null,
+                                scheduledAtEpochMs = System.currentTimeMillis()
+                            )
+                            conn.prepareStatement(
+                                "UPDATE task_instances SET status = 'QUEUED', scheduled_at = ?, json_data = ? WHERE instance_id = ?"
+                            ).use { update ->
+                                update.setLong(1, queued.scheduledAtEpochMs)
+                                update.setString(2, json.encodeToString(queued))
+                                update.setString(3, rs.getString("instance_id"))
+                                update.executeUpdate()
+                            }
+                            reclaimed++
+                        }
+                    }
+                }
+                conn.commit()
+                reclaimed
+            } catch (e: Exception) {
+                conn.rollback()
+                throw e
+            }
+        }
     }
 
     override suspend fun requeueWithBackoff(task: TaskInstance, reason: String): TaskInstance {
@@ -952,6 +1084,7 @@ class PostgresTaskQueue(
             scheduledAtEpochMs = nextScheduledAt,
             assignedWorkerId = null,
             startedAtEpochMs = null,
+            claimToken = null,
             error = reason
         )
 
@@ -1127,4 +1260,3 @@ class PostgresLeaseStore(
         return locks.remove(key) != null
     }
 }
-

@@ -45,11 +45,9 @@ class ApiConfig : WebMvcConfigurer {
         taskStore = schedulerStorage,
         runHistoryStore = schedulerStorage,
         outboxStore = schedulerStorage,
-        taskQueue = taskQueue
+        taskQueue = taskQueue,
+        taskSeriesStore = storageBundle.taskSeriesStore
     )
-
-    @Bean
-    fun jobTriggerService(): com.tarashor.scheduler.service.JobTriggerService = storageBundle.triggerService
 
 
     override fun configureMessageConverters(converters: MutableList<HttpMessageConverter<*>>) {

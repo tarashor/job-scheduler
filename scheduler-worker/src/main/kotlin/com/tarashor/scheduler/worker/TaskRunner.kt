@@ -18,7 +18,7 @@ interface TaskRunner {
 
 typealias JobRunner = TaskRunner
 
-class DefaultTaskRunner : TaskRunner {
+class DefaultTaskRunner(private val mockTargetUrl: String? = null) : TaskRunner {
     private val logger = LoggerFactory.getLogger(DefaultTaskRunner::class.java)
     private val httpClient: HttpClient = HttpClient.newBuilder()
         .connectTimeout(Duration.ofSeconds(10))
@@ -79,10 +79,16 @@ class DefaultTaskRunner : TaskRunner {
 
     private suspend fun executeHttp(instance: TaskInstance, action: JobAction.Http, timeoutMs: Long): TaskExecutionResult =
         withContext(Dispatchers.IO) {
-            logger.info("Executing HTTP ${action.method} request for '${instance.taskInstanceId}' to ${action.url}")
+            // The dashboard's bundled mock target lives in the API container when using Compose.
+            val url = if (mockTargetUrl != null && action.url == "http://localhost:8080/api/mock/target") {
+                mockTargetUrl
+            } else {
+                action.url
+            }
+            logger.info("Executing HTTP ${action.method} request for '${instance.taskInstanceId}' to $url")
             try {
                 val requestBuilder = HttpRequest.newBuilder()
-                    .uri(URI.create(action.url))
+                    .uri(URI.create(url))
                     .timeout(Duration.ofMillis(timeoutMs))
 
                 action.headers.forEach { (k, v) -> requestBuilder.header(k, v) }

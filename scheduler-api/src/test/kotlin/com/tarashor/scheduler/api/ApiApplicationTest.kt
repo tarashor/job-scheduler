@@ -33,46 +33,74 @@ class ApiApplicationTest {
     }
 
     @Test
-    fun `test create and list jobs via Spring MVC`() {
-        val jsonPayload = """
+    fun `submit and manage a priority task without a queue ID`() {
+        mockMvc.perform(
+            post("/api/tasks")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("""{"taskId":"urgent-api-task","priority":"URGENT"}""")
+        )
+            .andExpect(status().isCreated)
+            .andExpect(jsonPath("$.priority").value("URGENT"))
+
+        mockMvc.perform(post("/api/tasks/urgent-api-task/run"))
+            .andExpect(status().isOk)
+            .andExpect(jsonPath("$.priority").value("URGENT"))
+
+        mockMvc.perform(get("/api/tasks/urgent-api-task"))
+            .andExpect(status().isOk)
+            .andExpect(jsonPath("$.priority").value("URGENT"))
+
+        mockMvc.perform(delete("/api/tasks/urgent-api-task")).andExpect(status().isOk)
+    }
+
+    @Test
+    fun `repeat schedule is planned by the API and retry keeps the original runs`() {
+        val payload = """
             {
-              "jobId": "spring-test-job",
-              "name": "Spring Boot Test Job",
-              "schedule": {
-                "type": "Immediate"
-              },
-              "tasks": [
-                {
-                  "taskId": "task-1",
-                  "name": "Task 1",
-                  "action": {
-                    "type": "Shell",
-                    "command": "echo 'Hello from Spring Boot'"
-                  }
-                }
-              ]
+              "seriesId": "api-repeat-test",
+              "task": { "scheduleTimeEpochMs": 4000000000000, "priority": "BULK" },
+              "count": 3,
+              "intervalMs": 60000
             }
         """.trimIndent()
 
-        mockMvc.perform(
-            post("/api/jobs")
-                .contentType(MediaType.APPLICATION_JSON)
-                .content(jsonPayload)
-        )
-            .andExpect(status().isCreated)
-            .andExpect(jsonPath("$.jobId").value("spring-test-job"))
+        repeat(2) {
+            mockMvc.perform(post("/api/tasks/series").contentType(MediaType.APPLICATION_JSON).content(payload))
+                .andExpect(status().isCreated)
+                .andExpect(jsonPath("$.runs.length()").value(3))
+                .andExpect(jsonPath("$.runs[0].taskId").value("api-repeat-test-1"))
+                .andExpect(jsonPath("$.runs[1].scheduleTimeEpochMs").value(4000000060000L))
+                .andExpect(jsonPath("$.runs[2].scheduleTimeEpochMs").value(4000000120000L))
+                .andExpect(jsonPath("$.runs[2].priority").value("BULK"))
+        }
 
-        mockMvc.perform(get("/api/jobs"))
-            .andExpect(status().isOk)
-            .andExpect(jsonPath("$[?(@.jobId == 'spring-test-job')]").exists())
+        mockMvc.perform(post("/api/tasks/series").contentType(MediaType.APPLICATION_JSON)
+            .content(payload.replace("60000", "0"))).andExpect(status().isBadRequest)
+    }
+
+    @Test
+    fun `legacy job and batch API routes are retired`() {
+        mockMvc.perform(get("/api/jobs")).andExpect(status().isNotFound)
+        mockMvc.perform(post("/api/jobs").contentType(MediaType.APPLICATION_JSON).content("{}"))
+            .andExpect(status().isNotFound)
+        mockMvc.perform(get("/api/runs")).andExpect(status().isNotFound)
+        mockMvc.perform(post("/api/samples/job")).andExpect(status().isNotFound)
     }
 
     @Test
     fun `test Cloud Tasks queues and tasks REST endpoints`() {
-        // 1. Create queue with rate limits
-        val queuePayload = """
+        // 1. Create a queue by name and accept older payloads with server defaults.
+        mockMvc.perform(
+            post("/api/queues")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("""{"queueId":"email-notifications"}""")
+        )
+            .andExpect(status().isCreated)
+            .andExpect(jsonPath("$.queueId").value("email-notifications"))
+
+        val legacyQueuePayload = """
             {
-              "queueId": "email-notifications",
+              "queueId": "legacy-client-queue",
               "rateLimits": {
                 "maxDispatchesPerSecond": 15.0,
                 "maxConcurrentDispatches": 3
@@ -86,11 +114,12 @@ class ApiApplicationTest {
         mockMvc.perform(
             post("/api/queues")
                 .contentType(MediaType.APPLICATION_JSON)
-                .content(queuePayload)
+                .content(legacyQueuePayload)
         )
             .andExpect(status().isCreated)
-            .andExpect(jsonPath("$.queueId").value("email-notifications"))
-            .andExpect(jsonPath("$.rateLimits.maxDispatchesPerSecond").value(15.0))
+            .andExpect(jsonPath("$.queueId").value("legacy-client-queue"))
+            .andExpect(jsonPath("$.rateLimits.maxDispatchesPerSecond").value(50.0))
+            .andExpect(jsonPath("$.retryConfig.maxAttempts").value(5))
 
         // 2. List queues
         mockMvc.perform(get("/api/queues"))

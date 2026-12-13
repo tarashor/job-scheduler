@@ -50,7 +50,8 @@ class CoordinatorConfig {
             jobMetadataStore = jobMetadataStore,
             runHistoryStore = runHistoryStore,
             workerRegistry = workerRegistry,
-            taskQueue = taskQueue
+            taskQueue = taskQueue,
+            outboxStore = storageBundle.outboxStore
         )
     }
 }

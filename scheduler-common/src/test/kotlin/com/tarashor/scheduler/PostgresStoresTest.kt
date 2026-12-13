@@ -4,8 +4,10 @@ import com.tarashor.scheduler.core.model.*
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
+import java.sql.SQLException
 import java.util.UUID
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -24,6 +26,26 @@ class PostgresStoresTest {
     @AfterEach
     fun teardown() {
         storage.close()
+    }
+
+    @Test
+    fun `series persistence is atomic and request replay returns the original schedule`() {
+        val store = JdbcTaskSeriesStore { storage.dataSource.connection }
+        val first = TaskSpec(taskId = "series-first", seriesId = "series", scheduleTimeEpochMs = 100L)
+        val second = first.copy(taskId = "series-second", scheduleTimeEpochMs = 200L, scheduledAtEpochMs = 200L)
+        val series = TaskSeries("series", listOf(first, second))
+        storage.saveTask(second)
+
+        assertFailsWith<SQLException> { store.saveSeries(series) }
+        assertNull(storage.getTask(first.taskId))
+        assertNull(storage.getTaskInstance(first.taskId))
+        assertEquals(emptyList(), storage.fetchPendingSeriesEvents(10))
+
+        storage.deleteTask(second.taskId)
+        assertEquals(series, store.saveSeries(series))
+        assertEquals(series, store.saveSeries(series.copy(runs = listOf(first))))
+        assertEquals(series.runs.map { it.taskId }.toSet(), storage.fetchPendingSeriesEvents(10).map { it.aggregateId }.toSet())
+        assertEquals(2, storage.listTasks("default").size)
     }
 
     @Test
@@ -179,6 +201,12 @@ class PostgresStoresTest {
         val purged = storage.purgeQueue("orders-q")
         assertEquals(1, purged)
         assertNull(storage.getTask("order-task-1"))
+
+        storage.saveTask(task)
+        storage.saveTaskInstance(task.toJobExecution().copy(status = TaskStatus.COMPLETED, output = "done"))
+        assertEquals("done", storage.getTask(task.taskId)?.responseOutput)
+        assertEquals(listOf(task.taskId), storage.listTasks("orders-q", TaskStatus.COMPLETED).map { it.taskId })
+        assertEquals(0, storage.purgeQueue("orders-q"))
     }
 
     @Test
@@ -195,6 +223,13 @@ class PostgresStoresTest {
 
         pgQueue.enqueue(task)
         assertEquals(1, pgQueue.queueSize())
+        assertNull(pgQueue.poll(maxWaitMs = 100, urgentOnly = true))
+
+        val urgent = task.copy(executionId = "pg-queue-urgent", priority = TaskPriority.URGENT)
+        pgQueue.enqueue(urgent.copy(scheduledAtEpochMs = System.currentTimeMillis() + 60_000))
+        assertNull(pgQueue.poll(maxWaitMs = 100, urgentOnly = true))
+        pgQueue.enqueue(urgent)
+        assertEquals(urgent.executionId, pgQueue.poll(maxWaitMs = 500, urgentOnly = true)?.executionId)
 
         val polled = pgQueue.poll(lookaheadMs = 0, maxWaitMs = 500)
         assertNotNull(polled)

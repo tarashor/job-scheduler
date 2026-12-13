@@ -60,23 +60,23 @@
         button.btn-secondary { background: var(--bg-input); border: 1px solid var(--border); color: var(--text-primary); }
         button.btn-sm { padding: 4px 8px; font-size: 12px; }
 
-        .task-node-list { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 6px; }
-        .task-node { background: var(--bg-input); border: 1px solid var(--border); border-radius: 4px; padding: 6px 10px; font-size: 12px; }
-        .task-node .name { font-weight: 600; font-family: 'JetBrains Mono', monospace; }
-
         pre, code { font-family: 'JetBrains Mono', monospace; font-size: 12px; }
         code { background: var(--bg-input); padding: 2px 6px; border-radius: 4px; color: #79c0ff; }
 
         /* Modal Styles */
         .modal-overlay { display: none; position: fixed; top: 0; left: 0; width: 100vw; height: 100vh; background: rgba(0,0,0,0.65); backdrop-filter: blur(2px); z-index: 1000; align-items: center; justify-content: center; }
         .modal-overlay.open { display: flex; }
-        .modal { background: var(--bg-card); border: 1px solid var(--border); border-radius: 8px; width: 100%; max-width: 520px; padding: 24px; box-shadow: 0 10px 30px rgba(0,0,0,0.5); }
+        .modal { background: var(--bg-card); border: 1px solid var(--border); border-radius: 8px; width: calc(100% - 24px); max-width: 520px; max-height: calc(100vh - 24px); overflow-y: auto; padding: 24px; box-shadow: 0 10px 30px rgba(0,0,0,0.5); }
         .modal-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 16px; }
         .modal-header h3 { font-size: 18px; font-weight: 600; }
         .form-group { margin-bottom: 14px; }
         .form-group label { display: block; font-size: 12px; color: var(--text-secondary); margin-bottom: 6px; font-weight: 600; text-transform: uppercase; }
         .form-control { width: 100%; background: var(--bg-input); border: 1px solid var(--border); color: var(--text-primary); border-radius: 6px; padding: 8px 12px; font-size: 13px; outline: none; }
         .form-control:focus { border-color: var(--accent-blue); }
+        .task-fields { border: 0; min-width: 0; }
+        .repeat-interval { display: flex; gap: 8px; }
+        .task-submit-status { color: var(--text-secondary); font-size: 13px; }
+        button:disabled { opacity: 0.6; cursor: default; }
         .modal-actions { display: flex; justify-content: flex-end; gap: 10px; margin-top: 20px; }
     </style>
 </head>
@@ -117,7 +117,6 @@
 
         <div class="tabs">
             <button class="tab-btn active" onclick="switchTab('cloud-tasks')">⚡ Queues & Delayed Tasks</button>
-            <button class="tab-btn" onclick="switchTab('jobs')">📅 Cron & Batch Jobs</button>
             <button class="tab-btn" onclick="switchTab('cluster')">🖥️ Cluster & DLQ</button>
         </div>
 
@@ -126,11 +125,10 @@
         <!-- ============================================================== -->
         <div id="tab-cloud-tasks" class="tab-content active">
             <div class="section-header">
-                <h2>Task Queues (Rate Limiting & Concurrency)</h2>
+                <h2>Task Queues</h2>
                 <div style="display: flex; gap: 8px;">
                     <button onclick="openCreateTaskModal()" class="btn-success">+ Enqueue Task</button>
                     <button onclick="sendQuickTestTask()" class="btn-sm btn-secondary">⚡ Quick Test Task</button>
-                    <button onclick="openCreateQueueModal()" class="btn-sm">+ Create Queue</button>
                 </div>
             </div>
             <div class="card" style="padding: 0; overflow-x: auto; margin-bottom: 24px;">
@@ -139,7 +137,6 @@
                         <tr>
                             <th>Queue ID</th>
                             <th>State</th>
-                            <th>Rate Limits</th>
                             <th>Pending</th>
                             <th>Running</th>
                             <th>Completed</th>
@@ -147,7 +144,7 @@
                             <th>Operations</th>
                         </tr>
                     </thead>
-                    <tbody id="queuesBody"><tr><td colspan="8" style="text-align:center;">Loading queues...</td></tr></tbody>
+                    <tbody id="queuesBody"><tr><td colspan="7" style="text-align:center;">Loading queues...</td></tr></tbody>
                 </table>
             </div>
 
@@ -167,6 +164,7 @@
                             <th>Task ID</th>
                             <th>Queue</th>
                             <th>Target / Action</th>
+                            <th>Priority</th>
                             <th>Status</th>
                             <th>Schedule Time</th>
                             <th>Attempts</th>
@@ -174,56 +172,13 @@
                             <th>Operations</th>
                         </tr>
                     </thead>
-                    <tbody id="tasksBody"><tr><td colspan="8" style="text-align:center;">Loading tasks...</td></tr></tbody>
+                    <tbody id="tasksBody"><tr><td colspan="9" style="text-align:center;">Loading tasks...</td></tr></tbody>
                 </table>
             </div>
         </div>
 
         <!-- ============================================================== -->
-        <!-- TAB 2: CRON & BATCH JOBS -->
-        <!-- ============================================================== -->
-        <div id="tab-jobs" class="tab-content">
-            <div class="section-header">
-                <h2>Registered Job Specifications</h2>
-                <button onclick="triggerSampleJob()" class="btn-sm">+ Trigger Sample Job</button>
-            </div>
-            <div class="card" style="padding: 0; overflow-x: auto; margin-bottom: 24px;">
-                <table>
-                    <thead>
-                        <tr>
-                            <th>Job ID</th>
-                            <th>Name</th>
-                            <th>Schedule</th>
-                            <th>Executable Action</th>
-                            <th>Operations</th>
-                        </tr>
-                    </thead>
-                    <tbody id="jobsBody"><tr><td colspan="5" style="text-align:center;">Loading jobs...</td></tr></tbody>
-                </table>
-            </div>
-
-            <div class="section-header">
-                <h2>Recent Job Runs</h2>
-            </div>
-            <div class="card" style="padding: 0; overflow-x: auto;">
-                <table>
-                    <thead>
-                        <tr>
-                            <th>Run ID</th>
-                            <th>Job ID</th>
-                            <th>Status</th>
-                            <th>Trigger Source</th>
-                            <th>Triggered At</th>
-                            <th>Task Instances</th>
-                        </tr>
-                    </thead>
-                    <tbody id="runsBody"><tr><td colspan="6" style="text-align:center;">Loading runs...</td></tr></tbody>
-                </table>
-            </div>
-        </div>
-
-        <!-- ============================================================== -->
-        <!-- TAB 3: CLUSTER & DLQ -->
+        <!-- TAB 2: CLUSTER & DLQ -->
         <!-- ============================================================== -->
         <div id="tab-cluster" class="tab-content">
             <div class="section-header">
@@ -268,97 +223,84 @@
     </div>
 
     <!-- ============================================================== -->
-    <!-- MODAL: CREATE QUEUE -->
-    <!-- ============================================================== -->
-    <div id="createQueueModal" class="modal-overlay">
-        <div class="modal">
-            <div class="modal-header">
-                <h3>Create Cloud Tasks Queue</h3>
-                <button onclick="closeModal('createQueueModal')" class="btn-sm btn-secondary">✕</button>
-            </div>
-            <form onsubmit="handleCreateQueue(event)">
-                <div class="form-group">
-                    <label>Queue ID / Name</label>
-                    <input type="text" id="newQueueId" class="form-control" required placeholder="e.g. email-queue or invoice-processor">
-                </div>
-                <div class="form-group">
-                    <label>Max Dispatches Per Second</label>
-                    <input type="number" id="newMaxDispatches" class="form-control" value="50.0" step="0.1" required>
-                </div>
-                <div class="form-group">
-                    <label>Max Concurrent Dispatches</label>
-                    <input type="number" id="newMaxConcurrent" class="form-control" value="10" required>
-                </div>
-                <div class="form-group">
-                    <label>Max Retry Attempts</label>
-                    <input type="number" id="newMaxAttempts" class="form-control" value="5" required>
-                </div>
-                <div class="modal-actions">
-                    <button type="button" onclick="closeModal('createQueueModal')" class="btn-secondary">Cancel</button>
-                    <button type="submit">Create Queue</button>
-                </div>
-            </form>
-        </div>
-    </div>
-
-    <!-- ============================================================== -->
     <!-- MODAL: ENQUEUE TASK -->
     <!-- ============================================================== -->
     <div id="createTaskModal" class="modal-overlay">
         <div class="modal">
             <div class="modal-header">
                 <h3>Enqueue Cloud Task</h3>
-                <button onclick="closeModal('createTaskModal')" class="btn-sm btn-secondary">✕</button>
+                <button type="button" onclick="closeCreateTaskModal()" class="btn-sm btn-secondary" aria-label="Close task form">✕</button>
             </div>
             <form onsubmit="handleCreateTask(event)">
-                <div class="form-group">
-                    <label>Target Queue</label>
-                    <select id="taskQueueId" class="form-control" required>
-                        <option value="default">default</option>
-                    </select>
-                </div>
-                <div class="form-group">
-                    <label>Task ID (Optional - Auto-generated if empty)</label>
-                    <input type="text" id="taskTaskId" class="form-control" placeholder="e.g. order-charge-98214">
-                </div>
-                <div class="form-group">
-                    <label>Target Type</label>
-                    <select id="taskTargetType" class="form-control" onchange="toggleTargetFields()">
-                        <option value="HTTP">HTTP Webhook (Push)</option>
-                        <option value="SHELL">Shell Command</option>
-                    </select>
-                </div>
-                <div id="httpTargetFields">
+                <fieldset id="taskFields" class="task-fields">
                     <div class="form-group">
-                        <label>HTTP URL</label>
-                        <input type="text" id="taskHttpUrl" class="form-control" value="http://localhost:8080/api/mock/target" required>
-                    </div>
-                    <div class="form-group">
-                        <label>HTTP Method</label>
-                        <select id="taskHttpMethod" class="form-control">
-                            <option value="POST">POST</option>
-                            <option value="GET">GET</option>
-                            <option value="PUT">PUT</option>
+                        <label for="taskPriority">Priority</label>
+                        <select id="taskPriority" class="form-control">
+                            <option value="NORMAL">Normal</option>
+                            <option value="URGENT">Urgent</option>
+                            <option value="BULK">Bulk / long-running</option>
                         </select>
                     </div>
                     <div class="form-group">
-                        <label>HTTP Body (JSON)</label>
-                        <textarea id="taskHttpBody" class="form-control" rows="3" placeholder='{"key": "value"}'>{"event": "task_dispatched", "source": "cloud-tasks"}</textarea>
+                        <label>Task ID (Optional - Auto-generated if empty)</label>
+                        <input type="text" id="taskTaskId" class="form-control" placeholder="e.g. order-charge-98214">
                     </div>
-                </div>
-                <div id="shellTargetFields" style="display: none;">
                     <div class="form-group">
-                        <label>Shell Command</label>
-                        <input type="text" id="taskShellCommand" class="form-control" placeholder="echo 'Hello Cloud Tasks'">
+                        <label>Target Type</label>
+                        <select id="taskTargetType" class="form-control" onchange="toggleTargetFields()">
+                            <option value="HTTP">HTTP Webhook (Push)</option>
+                            <option value="SHELL">Shell Command</option>
+                        </select>
                     </div>
-                </div>
-                <div class="form-group">
-                    <label>Schedule Delay (Seconds, 0 = Immediate)</label>
-                    <input type="number" id="taskDelaySeconds" class="form-control" value="0" min="0">
-                </div>
+                    <div id="httpTargetFields">
+                        <div class="form-group">
+                            <label>HTTP URL</label>
+                            <input type="text" id="taskHttpUrl" class="form-control" value="http://localhost:8080/api/mock/target" required>
+                        </div>
+                        <div class="form-group">
+                            <label>HTTP Method</label>
+                            <select id="taskHttpMethod" class="form-control">
+                                <option value="POST">POST</option>
+                                <option value="GET">GET</option>
+                                <option value="PUT">PUT</option>
+                            </select>
+                        </div>
+                        <div class="form-group">
+                            <label>HTTP Body (JSON)</label>
+                            <textarea id="taskHttpBody" class="form-control" rows="3" placeholder='{"key": "value"}'>{"event": "task_dispatched", "source": "cloud-tasks"}</textarea>
+                        </div>
+                    </div>
+                    <div id="shellTargetFields" style="display: none;">
+                        <div class="form-group">
+                            <label>Shell Command</label>
+                            <input type="text" id="taskShellCommand" class="form-control" placeholder="echo 'Hello Cloud Tasks'">
+                        </div>
+                    </div>
+                    <div class="form-group">
+                        <label for="taskDelaySeconds">First run delay (seconds)</label>
+                        <input type="number" id="taskDelaySeconds" class="form-control" value="0" min="0">
+                    </div>
+                    <div class="form-group">
+                        <label for="taskRunCount">Number of runs</label>
+                        <input type="number" id="taskRunCount" class="form-control" value="1" min="1" max="100" required oninput="toggleRepeatFields()">
+                    </div>
+                    <div id="taskRepeatFields" class="form-group" hidden>
+                        <label for="taskRepeatAmount">Repeat every</label>
+                        <div class="repeat-interval">
+                            <input type="number" id="taskRepeatAmount" class="form-control" value="1" min="1" required disabled>
+                            <select id="taskRepeatUnit" class="form-control" aria-label="Repeat interval unit" disabled>
+                                <option value="1000">Seconds</option>
+                                <option value="60000" selected>Minutes</option>
+                                <option value="3600000">Hours</option>
+                                <option value="86400000">Days</option>
+                            </select>
+                        </div>
+                    </div>
+                </fieldset>
+                <p id="taskSubmitStatus" class="task-submit-status" role="status"></p>
                 <div class="modal-actions">
-                    <button type="button" onclick="closeModal('createTaskModal')" class="btn-secondary">Cancel</button>
-                    <button type="submit" class="btn-success">Enqueue Task</button>
+                    <button type="button" onclick="closeCreateTaskModal()" class="btn-secondary">Close</button>
+                    <button type="submit" id="taskSubmit" class="btn-success">Enqueue Task</button>
                 </div>
             </form>
         </div>
@@ -366,6 +308,7 @@
 
     <script>
         let cachedQueues = [];
+        let pendingTaskSeries = null;
 
         function switchTab(tabId) {
             document.querySelectorAll('.tab-btn').forEach(btn => btn.classList.remove('active'));
@@ -382,14 +325,25 @@
             document.getElementById(id).classList.remove('open');
         }
 
-        function openCreateQueueModal() {
-            openModal('createQueueModal');
+        function openCreateTaskModal() {
+            openModal('createTaskModal');
         }
 
-        function openCreateTaskModal() {
-            const select = document.getElementById('taskQueueId');
-            select.innerHTML = cachedQueues.map(q => `<option value="${q.queueId}">${q.queueId}</option>`).join('') || '<option value="default">default</option>';
-            openModal('createTaskModal');
+        function closeCreateTaskModal() {
+            const submit = document.getElementById('taskSubmit');
+            if (submit.disabled) return;
+            pendingTaskSeries = null;
+            document.getElementById('taskFields').disabled = false;
+            document.getElementById('taskSubmitStatus').textContent = '';
+            submit.textContent = 'Enqueue Task';
+            closeModal('createTaskModal');
+        }
+
+        function toggleRepeatFields() {
+            const repeats = Number(document.getElementById('taskRunCount').value) > 1;
+            document.getElementById('taskRepeatFields').hidden = !repeats;
+            document.getElementById('taskRepeatAmount').disabled = !repeats;
+            document.getElementById('taskRepeatUnit').disabled = !repeats;
         }
 
         function toggleTargetFields() {
@@ -426,6 +380,9 @@
                 renderQueues(queues);
                 updateQueueFilterSelect(queues);
                 await loadTasksForActiveFilter();
+            } else {
+                showTableError('queuesBody', 'Could not load queues.');
+                showTableError('tasksBody', 'Could not load tasks because the queue list is unavailable.');
             }
 
             // Workers
@@ -434,18 +391,6 @@
                 const healthyCount = workers.filter(w => w.status === 'HEALTHY').length;
                 document.getElementById('statWorkers').textContent = healthyCount + ' / ' + workers.length;
                 renderWorkers(workers);
-            }
-
-            // Jobs
-            const jobs = await fetchJson('/api/jobs');
-            if (jobs) {
-                renderJobs(jobs);
-            }
-
-            // Runs
-            const runs = await fetchJson('/api/runs');
-            if (runs) {
-                renderRuns(runs);
             }
 
             // DLQ
@@ -471,7 +416,7 @@
         function renderQueues(queues) {
             const tbody = document.getElementById('queuesBody');
             if (queues.length === 0) {
-                tbody.innerHTML = '<tr><td colspan="8" style="text-align:center; color: var(--text-secondary);">No queues found</td></tr>';
+                tbody.innerHTML = '<tr><td colspan="7" style="text-align:center; color: var(--text-secondary);">No queues found</td></tr>';
                 return;
             }
             tbody.innerHTML = queues.map(q => {
@@ -480,10 +425,6 @@
                     <tr>
                         <td><strong><code>${q.queueId}</code></strong></td>
                         <td><span class="status-badge status-${q.state}">${q.state}</span></td>
-                        <td>
-                            <code>${q.rateLimits.maxDispatchesPerSecond}/s</code> 
-                            <span style="color:var(--text-secondary);">(max conc: ${q.rateLimits.maxConcurrentDispatches})</span>
-                        </td>
                         <td style="color: var(--accent-blue); font-weight: 600;">${q.pendingTaskCount}</td>
                         <td style="color: var(--accent-amber); font-weight: 600;">${q.runningTaskCount}</td>
                         <td style="color: var(--accent-green); font-weight: 600;">${q.completedTaskCount}</td>
@@ -501,17 +442,26 @@
             }).join('');
         }
 
+        function showTableError(bodyId, message) {
+            const body = document.getElementById(bodyId);
+            body.replaceChildren();
+            const cell = body.insertRow().insertCell();
+            cell.colSpan = body.closest('table').tHead.rows[0].cells.length;
+            cell.style.textAlign = 'center';
+            cell.textContent = message;
+        }
+
         async function loadTasksForActiveFilter() {
             const filterVal = document.getElementById('queueFilterSelect').value;
-            let allTasks = [];
-            if (filterVal === 'ALL') {
-                for (const q of cachedQueues) {
-                    const tasks = await fetchJson(`/api/queues/${q.queueId}/tasks`);
-                    if (tasks) allTasks.push(...tasks);
+            const queueIds = filterVal === 'ALL' ? cachedQueues.map(q => q.queueId) : [filterVal];
+            const allTasks = [];
+            for (const queueId of queueIds) {
+                const tasks = await fetchJson(`/api/queues/${encodeURIComponent(queueId)}/tasks`);
+                if (!tasks) {
+                    showTableError('tasksBody', 'Could not load tasks.');
+                    return;
                 }
-            } else {
-                const tasks = await fetchJson(`/api/queues/${filterVal}/tasks`);
-                if (tasks) allTasks = tasks;
+                allTasks.push(...tasks);
             }
             renderTasks(allTasks);
         }
@@ -523,7 +473,7 @@
         function renderTasks(tasks) {
             const tbody = document.getElementById('tasksBody');
             if (tasks.length === 0) {
-                tbody.innerHTML = '<tr><td colspan="8" style="text-align:center; color: var(--text-secondary);">No tasks in selected queue(s)</td></tr>';
+                tbody.innerHTML = '<tr><td colspan="9" style="text-align:center; color: var(--text-secondary);">No tasks in selected queue(s)</td></tr>';
                 return;
             }
             tbody.innerHTML = tasks.map(t => {
@@ -538,22 +488,26 @@
                     }
                 }
 
-                const schedDiffMs = t.scheduleTimeEpochMs - Date.now();
+                const scheduledAt = t.scheduledAtEpochMs ?? t.scheduleTimeEpochMs;
+                const scheduledTime = new Date(scheduledAt).toLocaleString();
+                const schedDiffMs = scheduledAt - Date.now();
                 let schedDisplay;
                 if (schedDiffMs <= 0) {
-                    schedDisplay = `<span style="color:var(--accent-green);">Immediate / Ready</span>`;
+                    schedDisplay = scheduledTime;
                 } else {
                     const secs = Math.ceil(schedDiffMs / 1000);
-                    schedDisplay = `<span style="color:var(--accent-amber);">in ${secs}s</span> <small style="color:var(--text-secondary);">(${new Date(t.scheduleTimeEpochMs).toLocaleTimeString()})</small>`;
+                    schedDisplay = `<span style="color:var(--accent-amber);">in ${secs}s</span> <small style="color:var(--text-secondary);">(${scheduledTime})</small>`;
                 }
 
                 const isTerminal = t.status === 'COMPLETED' || t.status === 'FAILED' || t.status === 'CANCELLED';
 
+                const shortId = t.taskId.length > 26 ? `${t.taskId.slice(0, 14)}…${t.taskId.slice(-9)}` : t.taskId;
                 return `
                     <tr>
-                        <td><strong><code>${t.taskId.substring(0, 18)}...</code></strong></td>
+                        <td><strong><code>${shortId}</code></strong></td>
                         <td><code>${t.queueId}</code></td>
                         <td>${targetDisplay}</td>
+                        <td>${t.priority ?? 'NORMAL'}</td>
                         <td><span class="status-badge status-${t.status}">${t.status}</span></td>
                         <td>${schedDisplay}</td>
                         <td>${t.attempt} / ${t.maxAttempts}</td>
@@ -588,59 +542,6 @@
             }).join('');
         }
 
-        function renderJobs(jobs) {
-            const tbody = document.getElementById('jobsBody');
-            if (jobs.length === 0) {
-                tbody.innerHTML = '<tr><td colspan="5" style="text-align:center; color: var(--text-secondary);">No jobs configured</td></tr>';
-                return;
-            }
-            tbody.innerHTML = jobs.map(j => {
-                const sched = typeof j.schedule === 'object' ? JSON.stringify(j.schedule) : j.schedule;
-                const actionStr = typeof j.action === 'object'
-                    ? (j.action.command ? `Shell: ${j.action.command}` : (j.action.url ? `HTTP: ${j.action.method || 'GET'} ${j.action.url}` : JSON.stringify(j.action)))
-                    : (j.action || 'Default Action');
-                return `
-                    <tr>
-                        <td><code>${j.jobId}</code></td>
-                        <td><strong>${j.name}</strong></td>
-                        <td><code>${sched}</code></td>
-                        <td><code>${actionStr}</code></td>
-                        <td><button onclick="triggerJob('${j.jobId}')" class="btn-sm">Trigger Run</button></td>
-                    </tr>
-                `;
-            }).join('');
-        }
-
-        function renderRuns(runs) {
-            const tbody = document.getElementById('runsBody');
-            if (runs.length === 0) {
-                tbody.innerHTML = '<tr><td colspan="6" style="text-align:center; color: var(--text-secondary);">No runs recorded yet</td></tr>';
-                return;
-            }
-            tbody.innerHTML = runs.map(r => {
-                const date = new Date(r.triggeredAtEpochMs).toLocaleTimeString();
-                const taskBadges = (r.taskInstances || []).map(t => 
-                    `<span class="task-node">
-                        <span class="name">${t.taskId}</span>: 
-                        <span class="status-badge status-${t.status}">${t.status}</span>
-                        ${t.output ? '<br/><small>' + t.output + '</small>' : ''}
-                        ${t.error ? '<br/><small style="color:var(--accent-red);">' + t.error + '</small>' : ''}
-                    </span>`
-                ).join(' ');
-
-                return `
-                    <tr>
-                        <td><code>${r.runId.substring(0, 8)}...</code></td>
-                        <td><strong>${r.jobId}</strong></td>
-                        <td><span class="status-badge status-${r.status}">${r.status}</span></td>
-                        <td>${r.triggerSource}</td>
-                        <td>${date}</td>
-                        <td><div class="task-node-list">${taskBadges || 'No tasks created'}</div></td>
-                    </tr>
-                `;
-            }).join('');
-        }
-
         function renderDlq(entries) {
             const tbody = document.getElementById('dlqBody');
             if (entries.length === 0) {
@@ -662,40 +563,6 @@
         // ==========================================
         // Queue Actions
         // ==========================================
-        async function handleCreateQueue(e) {
-            e.preventDefault();
-            const queueId = document.getElementById('newQueueId').value.trim();
-            const rate = parseFloat(document.getElementById('newMaxDispatches').value);
-            const conc = parseInt(document.getElementById('newMaxConcurrent').value, 10);
-            const maxAtt = parseInt(document.getElementById('newMaxAttempts').value, 10);
-
-            const body = {
-                queueId: queueId,
-                state: "RUNNING",
-                rateLimits: {
-                    maxDispatchesPerSecond: rate,
-                    maxConcurrentDispatches: conc,
-                    maxBurstSize: Math.max(10, conc * 2)
-                },
-                retryConfig: {
-                    maxAttempts: maxAtt,
-                    minBackoffMs: 1000,
-                    maxBackoffMs: 300000,
-                    maxDoublings: 4
-                }
-            };
-
-            await fetch('/api/queues', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify(body)
-            });
-
-            closeModal('createQueueModal');
-            document.getElementById('newQueueId').value = '';
-            setTimeout(refreshData, 200);
-        }
-
         async function pauseQueue(queueId) {
             await fetch(`/api/queues/${queueId}/pause`, { method: 'POST' });
             setTimeout(refreshData, 200);
@@ -721,12 +588,15 @@
         // ==========================================
         // Task Actions
         // ==========================================
-        async function handleCreateTask(e) {
-            e.preventDefault();
-            const queueId = document.getElementById('taskQueueId').value;
+        function readTaskRequest() {
             const taskId = document.getElementById('taskTaskId').value.trim();
+            const priority = document.getElementById('taskPriority').value;
             const targetType = document.getElementById('taskTargetType').value;
-            const delaySec = parseInt(document.getElementById('taskDelaySeconds').value, 10) || 0;
+            const delaySec = Number(document.getElementById('taskDelaySeconds').value);
+            const count = Number(document.getElementById('taskRunCount').value);
+            const intervalMs = count > 1
+                ? Number(document.getElementById('taskRepeatAmount').value) * Number(document.getElementById('taskRepeatUnit').value)
+                : 0;
 
             let target;
             if (targetType === 'HTTP') {
@@ -744,28 +614,54 @@
                 };
             }
 
-            const scheduleTime = Date.now() + (delaySec * 1000);
-            const task = {
-                taskId: taskId,
-                queueId: queueId,
-                scheduleTimeEpochMs: scheduleTime,
-                target: target
-            };
+            return { task: { taskId, priority, scheduleTimeEpochMs: Date.now() + delaySec * 1000, target }, count, intervalMs };
+        }
 
-            await fetch(`/api/queues/${queueId}/tasks`, {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify(task)
-            });
+        async function handleCreateTask(e) {
+            e.preventDefault();
+            const submit = document.getElementById('taskSubmit');
+            if (submit.disabled) return;
+            const status = document.getElementById('taskSubmitStatus');
+            const fields = document.getElementById('taskFields');
+            const request = pendingTaskSeries ?? readTaskRequest();
+            if (request.count > 1 && !pendingTaskSeries) {
+                const seriesId = Array.from(crypto.getRandomValues(new Uint32Array(4)), part => part.toString(36)).join('-');
+                pendingTaskSeries = { ...request, seriesId };
+            }
 
-            closeModal('createTaskModal');
-            setTimeout(refreshData, 200);
+            submit.disabled = true;
+            fields.disabled = true;
+            status.textContent = pendingTaskSeries ? `Scheduling ${request.count} runs…` : 'Scheduling task…';
+            try {
+                const response = await fetch(pendingTaskSeries ? '/api/tasks/series' : '/api/tasks', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(pendingTaskSeries ?? request.task),
+                    signal: AbortSignal.timeout(10000)
+                });
+                if (response.status === 400) {
+                    pendingTaskSeries = null;
+                    submit.textContent = 'Enqueue Task';
+                    const error = await response.json().catch(() => null);
+                    status.textContent = error?.error || 'Check the task details and try again.';
+                    return;
+                }
+                if (!response.ok) throw new Error(`HTTP ${response.status}`);
+            } catch {
+                if (pendingTaskSeries) submit.textContent = 'Retry Scheduling';
+                status.textContent = 'Could not confirm the schedule. Try again.';
+                return;
+            } finally {
+                submit.disabled = false;
+                fields.disabled = !!pendingTaskSeries;
+                setTimeout(refreshData, 200);
+            }
+            closeCreateTaskModal();
         }
 
         async function sendQuickTestTask() {
             const task = {
                 taskId: "quick-test-" + Date.now().toString().slice(-5),
-                queueId: "default",
                 scheduleTimeEpochMs: Date.now(),
                 target: {
                     type: "HttpRequest",
@@ -775,7 +671,7 @@
                     headers: { "Content-Type": "application/json" }
                 }
             };
-            await fetch('/api/queues/default/tasks', {
+            await fetch('/api/tasks', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify(task)
@@ -784,18 +680,22 @@
         }
 
         async function forceRunTask(queueId, taskId) {
-            await fetch(`/api/queues/${queueId}/tasks/${taskId}/run`, { method: 'POST' });
-            setTimeout(refreshData, 200);
+            const path = `/api/queues/${encodeURIComponent(queueId)}/tasks/${encodeURIComponent(taskId)}/run`;
+            try {
+                const response = await fetch(path, { method: 'POST' });
+                if (!response.ok) {
+                    alert(`Could not run task (HTTP ${response.status}).`);
+                    return;
+                }
+                setTimeout(refreshData, 200);
+            } catch (error) {
+                alert('Could not reach the scheduler to run the task.');
+            }
         }
 
         async function deleteTask(queueId, taskId) {
             await fetch(`/api/queues/${queueId}/tasks/${taskId}`, { method: 'DELETE' });
             setTimeout(refreshData, 200);
-        }
-
-        async function triggerJob(jobId) {
-            await fetch('/api/jobs/' + jobId + '/trigger', { method: 'POST' });
-            setTimeout(refreshData, 300);
         }
 
         async function retryDlq(dlqId) {
@@ -806,11 +706,6 @@
         async function stepDownLeader() {
             await fetch('/api/cluster/stepdown', { method: 'POST' });
             setTimeout(refreshData, 500);
-        }
-
-        async function triggerSampleJob() {
-            await fetch('/api/samples/job', { method: 'POST' });
-            setTimeout(refreshData, 300);
         }
 
         refreshData();

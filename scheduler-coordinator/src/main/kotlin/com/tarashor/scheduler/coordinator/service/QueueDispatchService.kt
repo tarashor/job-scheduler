@@ -47,12 +47,14 @@ class DefaultQueueDispatchService(
         if (queue.state != QueueState.RUNNING) {
             // Queue is paused: requeue task and defer
             taskQueue.enqueue(polled)
+            taskQueue.ack(polled)
             return
         }
 
         if (!rateLimiterRegistry.canDispatch(queue)) {
             // Rate limit or concurrency limit exceeded: requeue task and wait
             taskQueue.enqueue(polled)
+            taskQueue.ack(polled)
             return
         }
 
@@ -65,6 +67,8 @@ class DefaultQueueDispatchService(
         } catch (e: Exception) {
             rateLimiterRegistry.onTaskFinished(queue.queueId)
             logger.error("Error dispatching task '${polled.taskInstanceId}'", e)
+        } finally {
+            taskQueue.ack(polled)
         }
     }
 

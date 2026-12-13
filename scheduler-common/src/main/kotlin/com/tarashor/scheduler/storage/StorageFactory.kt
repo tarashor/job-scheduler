@@ -15,9 +15,7 @@ data class StorageBundle(
     val runHistoryStore: RunHistoryStore = storage,
     val workerRegistry: WorkerRegistry = storage,
     val outboxStore: OutboxStore = storage,
-    val triggerService: com.tarashor.scheduler.service.JobTriggerService = com.tarashor.scheduler.service.DefaultJobTriggerService(
-        jobMetadataStore, runHistoryStore, storage, taskQueue
-    )
+    val taskSeriesStore: TaskSeriesStore? = null
 )
 
 object StorageFactory {
@@ -51,6 +49,7 @@ object StorageFactory {
             logger.info("Database-per-Microservice: Using scalable PostgreSQL JobMetadataStore at $pgUrl (poolSize=$maxPool)")
 
             val ds = PostgresDataSourceFactory.createDataSource(pgUrl, pgUser, pgPass, maxPoolSize = maxPool, poolName = "ApiPostgresPool")
+            initializePostgresCloudTaskSchema(ds)
             val jobStore = PostgresJobMetadataStore(ds)
             val runStore = PostgresRunHistoryStore(ds)
             val outboxStore = PostgresOutboxStore(ds)
@@ -71,7 +70,8 @@ object StorageFactory {
                 jobMetadataStore = jobStore,
                 runHistoryStore = runStore,
                 workerRegistry = baseBundle.workerRegistry,
-                outboxStore = outboxStore
+                outboxStore = outboxStore,
+                taskSeriesStore = JdbcTaskSeriesStore { ds.connection }
             )
         }
 
@@ -161,6 +161,7 @@ object StorageFactory {
             logger.info("Coordinator: Attaching scalable PostgreSQL JobMetadataStore at $pgUrl")
 
             val ds = PostgresDataSourceFactory.createDataSource(pgUrl, pgUser, pgPass, maxPoolSize = maxPool, poolName = "CoordinatorPostgresPool")
+            initializePostgresCloudTaskSchema(ds)
             val jobStore = PostgresJobMetadataStore(ds)
             val runStore = PostgresRunHistoryStore(ds)
             val outboxStore = PostgresOutboxStore(ds)

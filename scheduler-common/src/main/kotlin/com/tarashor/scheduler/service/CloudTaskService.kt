@@ -6,7 +6,12 @@ import com.tarashor.scheduler.queue.TaskQueue
 import com.tarashor.scheduler.storage.OutboxStore
 import com.tarashor.scheduler.storage.QueueStore
 import com.tarashor.scheduler.storage.RunHistoryStore
+import com.tarashor.scheduler.storage.TaskSeriesStore
 import com.tarashor.scheduler.storage.TaskStore
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import org.slf4j.LoggerFactory
 import java.util.UUID
 
@@ -28,6 +33,7 @@ interface CloudTaskService {
     fun getQueueStats(queueId: String): QueueStats
 
     suspend fun createTask(queueId: String, task: TaskSpec): TaskSpec
+    suspend fun scheduleSeries(queueId: String, request: TaskSeriesRequest): TaskSeries
     fun getTask(queueId: String, taskId: String): TaskSpec?
     fun listTasks(queueId: String? = null, status: TaskStatus? = null, limit: Int = 100): List<TaskSpec>
     suspend fun deleteTask(queueId: String, taskId: String): Boolean
@@ -40,9 +46,13 @@ class DefaultCloudTaskService(
     private val runHistoryStore: RunHistoryStore,
     private val outboxStore: OutboxStore,
     private val taskQueue: TaskQueue,
-    private val rateLimiterRegistry: QueueRateLimiterRegistry = QueueRateLimiterRegistry()
+    private val rateLimiterRegistry: QueueRateLimiterRegistry = QueueRateLimiterRegistry(),
+    private val taskSeriesStore: TaskSeriesStore? = null
 ) : CloudTaskService {
     private val logger = LoggerFactory.getLogger(DefaultCloudTaskService::class.java)
+    private data class LocalSeries(val series: TaskSeries, var nextRun: Int = 0)
+    private val localSeries = mutableMapOf<String, LocalSeries>()
+    private val localSeriesLock = Mutex()
 
     override fun createQueue(queue: QueueSpec): QueueSpec {
         queueStore.saveQueue(queue)
@@ -93,7 +103,7 @@ class DefaultCloudTaskService(
     override fun getQueueStats(queueId: String): QueueStats {
         val queue = queueStore.getQueue(queueId) ?: QueueSpec(queueId = queueId)
         val allTasks = taskStore.listTasks(queueId = queueId, limit = 1000)
-        val pending = allTasks.count { it.status in setOf(TaskStatus.QUEUED, TaskStatus.SCHEDULED) }
+        val pending = allTasks.count { it.status in setOf(TaskStatus.QUEUED, TaskStatus.SCHEDULED, TaskStatus.RETRYING) }
         val running = allTasks.count { it.status == TaskStatus.RUNNING }
         val completed = allTasks.count { it.status == TaskStatus.COMPLETED }
         val failed = allTasks.count { it.status in setOf(TaskStatus.FAILED, TaskStatus.DEAD_LETTER) }
@@ -111,18 +121,13 @@ class DefaultCloudTaskService(
     }
 
     override suspend fun createTask(queueId: String, task: TaskSpec): TaskSpec {
-        // Ensure queue exists
-        val queue = queueStore.getQueue(queueId) ?: run {
-            val autoQueue = QueueSpec(queueId = queueId)
-            queueStore.saveQueue(autoQueue)
-            autoQueue
-        }
+        val queue = getOrCreateQueue(queueId)
 
         val taskId = if (task.taskId.isBlank()) UUID.randomUUID().toString() else task.taskId
 
         // Deduplication check: named tasks prevent duplicate execution
         val existing = taskStore.getTask(taskId)
-        if (existing != null && existing.status in setOf(TaskStatus.QUEUED, TaskStatus.RUNNING, TaskStatus.SCHEDULED)) {
+        if (existing != null && existing.status in setOf(TaskStatus.QUEUED, TaskStatus.RUNNING, TaskStatus.SCHEDULED, TaskStatus.RETRYING)) {
             logger.warn("Deduplication: Task '$taskId' already exists in queue '${existing.queueId}' with status ${existing.status}")
             return existing
         }
@@ -162,6 +167,59 @@ class DefaultCloudTaskService(
         return normalizedTask
     }
 
+    override suspend fun scheduleSeries(queueId: String, request: TaskSeriesRequest): TaskSeries = withContext(Dispatchers.IO) {
+        require(request.seriesId.matches(Regex("[A-Za-z0-9_-]{1,64}"))) { "Invalid series ID" }
+        require(request.count in 1..100) { "Number of runs must be between 1 and 100" }
+        require(request.intervalMs >= 0 && (request.count == 1 || request.intervalMs > 0)) { "Repeat interval must be positive" }
+
+        val now = System.currentTimeMillis()
+        val firstRun = request.task.scheduleTimeEpochMs.takeIf { it > 0 } ?: now
+        val lastRun = try {
+            Math.addExact(firstRun, Math.multiplyExact((request.count - 1).toLong(), request.intervalMs))
+        } catch (_: ArithmeticException) {
+            throw IllegalArgumentException("Repeat schedule exceeds the supported date range")
+        }
+        require(lastRun <= 8_640_000_000_000_000L) { "Repeat schedule exceeds the supported date range" }
+        val prefix = listOf(request.task.taskId.trim(), request.seriesId).filter { it.isNotEmpty() }.joinToString("-")
+        require(prefix.length + 4 <= 255) { "Choose a shorter task ID" }
+
+        val queue = getOrCreateQueue(queueId)
+        val runs = List(request.count) { index ->
+            val scheduledAt = firstRun + index * request.intervalMs
+            request.task.copy(
+                taskId = "$prefix-${index + 1}",
+                queueId = queueId,
+                scheduleTimeEpochMs = scheduledAt,
+                scheduledAtEpochMs = scheduledAt,
+                status = TaskStatus.QUEUED,
+                attempt = 1,
+                maxAttempts = request.task.maxAttempts.takeIf { it > 0 } ?: queue.retryConfig.maxAttempts,
+                createdAtEpochMs = now,
+                dispatchedAtEpochMs = null,
+                completedAtEpochMs = null,
+                assignedWorkerId = null,
+                responseCode = null,
+                responseOutput = null,
+                lastError = null,
+                seriesId = request.seriesId
+            )
+        }
+        val planned = TaskSeries(request.seriesId, runs)
+        taskSeriesStore?.let { return@withContext it.saveSeries(planned) }
+
+        localSeriesLock.withLock {
+            val saved = localSeries.getOrPut(request.seriesId) { LocalSeries(planned) }
+            while (saved.nextRun < saved.series.runs.size) {
+                createTask(queueId, saved.series.runs[saved.nextRun])
+                saved.nextRun++
+            }
+            saved.series
+        }
+    }
+
+    private fun getOrCreateQueue(queueId: String): QueueSpec = queueStore.getQueue(queueId)
+        ?: QueueSpec(queueId = queueId).also(queueStore::saveQueue)
+
     override fun getTask(queueId: String, taskId: String): TaskSpec? {
         val task = taskStore.getTask(taskId) ?: return null
         return if (task.queueId == queueId) task else null
@@ -174,6 +232,7 @@ class DefaultCloudTaskService(
     override suspend fun deleteTask(queueId: String, taskId: String): Boolean {
         val task = taskStore.getTask(taskId) ?: return false
         if (task.queueId != queueId) return false
+        if (task.seriesId != null) taskQueue.cancelSeriesRun(task.toJobExecution())
         val deleted = taskStore.deleteTask(taskId)
         if (deleted) {
             val cancelled = task.copy(status = TaskStatus.CANCELLED)
@@ -184,17 +243,24 @@ class DefaultCloudTaskService(
     }
 
     override suspend fun runTask(queueId: String, taskId: String): TaskSpec {
-        val task = taskStore.getTask(taskId) ?: throw IllegalArgumentException("Task '$taskId' not found in queue '$queueId'")
+        val task = getTask(queueId, taskId) ?: throw IllegalArgumentException("Task '$taskId' not found in queue '$queueId'")
         val now = System.currentTimeMillis()
         val forced = task.copy(
             scheduleTimeEpochMs = now,
             scheduledAtEpochMs = now,
-            status = TaskStatus.QUEUED
+            status = TaskStatus.QUEUED,
+            attempt = 1,
+            dispatchedAtEpochMs = null,
+            completedAtEpochMs = null,
+            assignedWorkerId = null,
+            responseCode = null,
+            responseOutput = null,
+            lastError = null
         )
         taskStore.saveTask(forced)
         val execution = forced.toJobExecution()
         runHistoryStore.saveTaskInstance(execution)
-        taskQueue.enqueue(execution)
+        if (forced.seriesId != null) taskQueue.rescheduleSeriesRun(execution) else taskQueue.enqueue(execution)
         logger.info("Force-run triggered for Cloud Task '$taskId' in queue '$queueId' (dispatched immediately)")
         return forced
     }

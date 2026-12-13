@@ -66,8 +66,12 @@ data class JobSpec(
     val maxRetries: Int = 3,
     val backoffBaseMs: Long = 1_000,
     val enabled: Boolean = true,
-    val createdAtEpochMs: Long = System.currentTimeMillis()
+    val createdAtEpochMs: Long = System.currentTimeMillis(),
+    val priority: TaskPriority = TaskPriority.NORMAL
 )
+
+@Serializable
+enum class TaskPriority { URGENT, NORMAL, BULK }
 
 @Serializable
 enum class JobStatus {
@@ -113,7 +117,9 @@ data class JobExecution(
     val output: String? = null,
     val error: String? = null,
     val triggerSource: String = "SCHEDULED",
-    val lastHeartbeatEpochMs: Long? = null
+    val lastHeartbeatEpochMs: Long? = null,
+    val claimToken: String? = null,
+    val priority: TaskPriority = TaskPriority.NORMAL
 ) {
     // Compatibility accessors
     val taskInstanceId: String get() = executionId
@@ -136,7 +142,9 @@ data class JobExecution(
         output: String? = null,
         error: String? = null,
         triggerSource: String = "SCHEDULED",
-        lastHeartbeatEpochMs: Long? = null
+        lastHeartbeatEpochMs: Long? = null,
+        claimToken: String? = null,
+        priority: TaskPriority = TaskPriority.NORMAL
     ) : this(
         executionId = taskInstanceId,
         jobId = jobId,
@@ -153,7 +161,9 @@ data class JobExecution(
         output = output,
         error = error,
         triggerSource = triggerSource,
-        lastHeartbeatEpochMs = lastHeartbeatEpochMs
+        lastHeartbeatEpochMs = lastHeartbeatEpochMs,
+        claimToken = claimToken,
+        priority = priority
     )
 }
 
@@ -357,7 +367,7 @@ fun JobAction.toTaskTarget(): TaskTarget = when (this) {
 
 @Serializable
 data class TaskSpec(
-    val taskId: String,
+    val taskId: String = "",
     val queueId: String = "default",
     val scheduleTimeEpochMs: Long = System.currentTimeMillis(),
     val target: TaskTarget = TaskTarget.HttpRequest(url = "http://localhost:8080/api/mock/target"),
@@ -371,7 +381,9 @@ data class TaskSpec(
     val assignedWorkerId: String? = null,
     val responseCode: Int? = null,
     val responseOutput: String? = null,
-    val lastError: String? = null
+    val lastError: String? = null,
+    val priority: TaskPriority = TaskPriority.NORMAL,
+    val seriesId: String? = null
 ) {
     // Interoperability with JobExecution/TaskInstance
     val taskInstanceId: String get() = taskId
@@ -394,10 +406,21 @@ data class TaskSpec(
         fencingToken = fencingToken,
         output = responseOutput,
         error = lastError,
-        triggerSource = "CLOUD_TASKS"
+        triggerSource = "CLOUD_TASKS",
+        priority = priority
     )
 }
 
 typealias CloudTask = TaskSpec
 typealias CloudTaskQueue = QueueSpec
 
+@Serializable
+data class TaskSeriesRequest(
+    val seriesId: String,
+    val task: TaskSpec,
+    val count: Int,
+    val intervalMs: Long = 0
+)
+
+@Serializable
+data class TaskSeries(val seriesId: String, val runs: List<TaskSpec>)

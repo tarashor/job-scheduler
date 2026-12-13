@@ -1,16 +1,11 @@
 package com.tarashor.scheduler.api
 
 import com.tarashor.scheduler.api.dto.ClusterHealthResponse
-import com.tarashor.scheduler.api.dto.EnrichedJobRun
 import com.tarashor.scheduler.cluster.LeaseStore
 import com.tarashor.scheduler.core.model.*
 import com.tarashor.scheduler.queue.TaskQueue
-import com.tarashor.scheduler.service.DefaultJobTriggerService
-import com.tarashor.scheduler.service.JobTriggerService
 import com.tarashor.scheduler.storage.SchedulerStorage
 import kotlinx.coroutines.runBlocking
-import org.slf4j.LoggerFactory
-import org.springframework.http.HttpStatus
 import org.springframework.http.ResponseEntity
 import org.springframework.web.bind.annotation.*
 
@@ -21,7 +16,6 @@ typealias EnrichedJobRun = com.tarashor.scheduler.api.dto.EnrichedJobRun
 /**
  * REST API Gateway Controller.
  * Adheres to Clean Architecture:
- * - Delegates job execution workflow to [JobTriggerService]
  * - Uses segregated storage repositories
  * - Provides stateless endpoints
  */
@@ -30,10 +24,8 @@ typealias EnrichedJobRun = com.tarashor.scheduler.api.dto.EnrichedJobRun
 class ApiController(
     private val storage: SchedulerStorage,
     private val taskQueue: TaskQueue,
-    private val leaseStore: LeaseStore,
-    private val jobTriggerService: JobTriggerService = DefaultJobTriggerService(storage, storage, storage, taskQueue)
+    private val leaseStore: LeaseStore
 ) {
-    private val logger = LoggerFactory.getLogger(ApiController::class.java)
 
     @GetMapping("/health")
     fun health(): ClusterHealthResponse = runBlocking {
@@ -44,75 +36,6 @@ class ApiController(
             fencingToken = lease?.fencingToken ?: 0L,
             queueSize = taskQueue.queueSize(),
             dlqSize = taskQueue.dlqSize()
-        )
-    }
-
-    @GetMapping("/jobs")
-    fun listJobs(): List<JobSpec> = storage.listJobs()
-
-    @GetMapping("/jobs/{id}")
-    fun getJob(@PathVariable id: String): ResponseEntity<JobSpec> {
-        val job = storage.getJob(id) ?: return ResponseEntity.notFound().build()
-        return ResponseEntity.ok(job)
-    }
-
-    @PostMapping("/jobs")
-    fun createJob(@RequestBody job: JobSpec): ResponseEntity<JobSpec> {
-        storage.saveJob(job)
-        return ResponseEntity.status(HttpStatus.CREATED).body(job)
-    }
-
-    @DeleteMapping("/jobs/{id}")
-    fun deleteJob(@PathVariable id: String): ResponseEntity<Void> {
-        val deleted = storage.deleteJob(id)
-        return if (deleted) ResponseEntity.ok().build() else ResponseEntity.notFound().build()
-    }
-
-    @PostMapping("/jobs/{id}/trigger")
-    fun triggerJobEndpoint(@PathVariable id: String): ResponseEntity<Any> = runBlocking {
-        try {
-            val run = triggerJob(id, triggerSource = "MANUAL_API")
-            ResponseEntity.status(HttpStatus.ACCEPTED).body(run)
-        } catch (e: Exception) {
-            ResponseEntity.badRequest().body(mapOf("error" to (e.message ?: "Failed to trigger job")))
-        }
-    }
-
-    @GetMapping("/runs")
-    fun listRuns(): List<EnrichedJobRun> {
-        val runs = storage.listRuns(50)
-        return runs.map { run ->
-            val tasks = storage.getTaskInstancesForRun(run.runId)
-            EnrichedJobRun(
-                runId = run.runId,
-                jobId = run.jobId,
-                status = run.status,
-                triggeredAtEpochMs = run.triggeredAtEpochMs,
-                startedAtEpochMs = run.startedAtEpochMs,
-                completedAtEpochMs = run.completedAtEpochMs,
-                triggerSource = run.triggerSource,
-                error = run.error,
-                taskInstances = tasks
-            )
-        }
-    }
-
-    @GetMapping("/runs/{id}")
-    fun getRun(@PathVariable id: String): ResponseEntity<EnrichedJobRun> {
-        val run = storage.getRun(id) ?: return@getRun ResponseEntity.notFound().build()
-        val tasks = storage.getTaskInstancesForRun(run.runId)
-        return@getRun ResponseEntity.ok(
-            EnrichedJobRun(
-                runId = run.runId,
-                jobId = run.jobId,
-                status = run.status,
-                triggeredAtEpochMs = run.triggeredAtEpochMs,
-                startedAtEpochMs = run.startedAtEpochMs,
-                completedAtEpochMs = run.completedAtEpochMs,
-                triggerSource = run.triggerSource,
-                error = run.error,
-                taskInstances = tasks
-            )
         )
     }
 
@@ -138,34 +61,5 @@ class ApiController(
         } else {
             mapOf("status" to "Stateless coordinator active - no lock release required")
         }
-    }
-
-    @PostMapping("/samples/job", "/samples/dag")
-    fun triggerSampleJob(): ResponseEntity<JobRun> = runBlocking {
-        val jobId = "sample-batch-job"
-        val sampleJob = JobSpec(
-            jobId = jobId,
-            name = "E-Commerce Batch Processing Job",
-            schedule = ScheduleSpec.Immediate,
-            action = JobAction.Shell("echo 'Successfully processed daily e-commerce batch'"),
-            timeoutMs = 10_000
-        )
-        storage.saveJob(sampleJob)
-        val run = triggerJob(jobId, triggerSource = "SAMPLE_JOB_TRIGGER")
-        ResponseEntity.status(HttpStatus.CREATED).body(run)
-    }
-
-    suspend fun triggerJob(
-        jobId: String,
-        triggerSource: String = "MANUAL",
-        scheduledTimeEpochMs: Long? = null
-    ): JobRun {
-        val fencingToken = leaseStore.getCurrentLease()?.fencingToken ?: 0L
-        return jobTriggerService.triggerJob(
-            jobId = jobId,
-            triggerSource = triggerSource,
-            scheduledTimeEpochMs = scheduledTimeEpochMs,
-            fencingToken = fencingToken
-        )
     }
 }

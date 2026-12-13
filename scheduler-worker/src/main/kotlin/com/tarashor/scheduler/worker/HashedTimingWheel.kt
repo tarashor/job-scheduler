@@ -7,11 +7,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 
 /**
- * Production-grade Hashed Timing Wheel (George Varghese & Anthony Lauck algorithm).
- * Provides O(1) timer scheduling and execution with sub-50ms micro-precision.
- *
- * Used by WorkerNode to hold pre-fetched tasks in memory until the exact target millisecond,
- * completely eliminating network roundtrips, database queries, and Redis contention at execution time.
+ * Local timer using the George Varghese and Anthony Lauck hashed timing wheel algorithm.
  */
 class HashedTimingWheel(
     val tickDurationMs: Long = 20L,

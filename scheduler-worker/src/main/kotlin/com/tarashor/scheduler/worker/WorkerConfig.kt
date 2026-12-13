@@ -24,12 +24,14 @@ class WorkerConfig {
     fun runHistoryStore(): RunHistoryStore = storageBundle.runHistoryStore
 
     @Bean
-    fun taskRunner(): TaskRunner = DefaultTaskRunner()
+    fun taskRunner(@Value("\${MOCK_TASK_TARGET_URL:}") mockTargetUrl: String): TaskRunner =
+        DefaultTaskRunner(mockTargetUrl.takeIf { it.isNotBlank() })
 
     @Bean
     fun workerNode(
         @Value("\${WORKER_ID:}") envWorkerId: String,
         @Value("\${WORKER_CAPACITY:4}") capacity: Int,
+        @Value("\${WORKER_URGENT_SLOTS:0}") urgentReservedSlots: Int,
         taskQueue: TaskQueue,
         workerRegistry: WorkerRegistry,
         runHistoryStore: RunHistoryStore,
@@ -47,7 +49,9 @@ class WorkerConfig {
             taskQueue = taskQueue,
             workerRegistry = workerRegistry,
             runHistoryStore = runHistoryStore,
-            taskRunner = taskRunner
+            taskRunner = taskRunner,
+            urgentReservedSlots = urgentReservedSlots,
+            cloudTasksOnly = true
         )
     }
 }

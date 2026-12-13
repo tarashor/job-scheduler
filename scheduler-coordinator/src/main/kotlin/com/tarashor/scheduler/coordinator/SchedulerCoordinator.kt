@@ -3,13 +3,10 @@ package com.tarashor.scheduler.coordinator
 import com.tarashor.scheduler.cluster.LeaderElector
 import com.tarashor.scheduler.cluster.LeaseStore
 import com.tarashor.scheduler.coordinator.service.*
-import com.tarashor.scheduler.core.model.JobRun
 import com.tarashor.scheduler.core.model.TaskExecutionResult
 import com.tarashor.scheduler.core.model.TaskInstance
 import com.tarashor.scheduler.outbox.TransactionalOutboxDispatcher
 import com.tarashor.scheduler.queue.TaskQueue
-import com.tarashor.scheduler.service.DefaultJobTriggerService
-import com.tarashor.scheduler.service.JobTriggerService
 import com.tarashor.scheduler.storage.*
 import kotlinx.coroutines.*
 import org.slf4j.LoggerFactory
@@ -18,8 +15,6 @@ import java.util.concurrent.atomic.AtomicBoolean
 /**
  * Clean Architecture Scheduler Coordinator.
  * Composes single-responsibility domain services:
- * - [JobSchedulingService]: Stateless active-active schedule evaluation & dispatch.
- * - [JobTriggerService]: Atomic job execution and outbox enqueueing.
  * - [WorkerReconciliationService]: Dead worker detection and task reclamation.
  * - [JobExecutionService]: Execution state transitions and DLQ routing.
  *
@@ -35,7 +30,6 @@ class SchedulerCoordinator(
     val workerRegistry: WorkerRegistry,
     val taskQueue: TaskQueue,
     val outboxStore: OutboxStore = InMemoryOutboxStore(),
-    val triggerService: JobTriggerService = DefaultJobTriggerService(jobMetadataStore, runHistoryStore, outboxStore, taskQueue),
     private val tickIntervalMs: Long = 1_000,
     private val workerHeartbeatTimeoutMs: Long = 8_000,
     private val leaseDurationMs: Long = 6_000,
@@ -72,11 +66,10 @@ class SchedulerCoordinator(
     private val isRunning = AtomicBoolean(false)
 
     // Composed Domain Services (SOLID SRP)
-    val schedulingService: JobSchedulingService = DefaultJobSchedulingService(jobMetadataStore, triggerService, leaseStore)
     val reconciliationService: WorkerReconciliationService = DefaultWorkerReconciliationService(workerRegistry, runHistoryStore, taskQueue)
     val executionService: JobExecutionService = DefaultJobExecutionService(runHistoryStore, taskQueue)
 
-    val outboxDispatcher = TransactionalOutboxDispatcher(storage, taskQueue)
+    val outboxDispatcher = TransactionalOutboxDispatcher(outboxStore, taskQueue, seriesOnly = true)
 
     val leaderElector = LeaderElector(
         nodeId = coordinatorId,
@@ -100,13 +93,15 @@ class SchedulerCoordinator(
         leaderElector.start()
         outboxDispatcher.start(pollIntervalMs = 500L)
 
-        // Scheduling loop: in stateless active-active mode, all peer pods execute cooperatively.
+        // In stateless active-active mode, peers cooperate to recover expired task claims.
         scope.launch {
             while (isRunning.get()) {
                 if (isLeader()) {
                     try {
-                        val token = getActiveFencingToken()
-                        schedulingService.tick(token)
+                        val reclaimed = taskQueue.reapExpired()
+                        if (reclaimed > 0) {
+                            logger.warn("Reclaimed $reclaimed expired task claim(s)")
+                        }
                         reconciliationService.reapDeadWorkers(workerHeartbeatTimeoutMs)
                     } catch (e: CancellationException) {
                         break
@@ -117,19 +112,6 @@ class SchedulerCoordinator(
                 delay(tickIntervalMs)
             }
         }
-    }
-
-    suspend fun triggerJob(
-        jobId: String,
-        triggerSource: String = "MANUAL",
-        scheduledTimeEpochMs: Long? = null
-    ): JobRun {
-        return triggerService.triggerJob(
-            jobId = jobId,
-            triggerSource = triggerSource,
-            scheduledTimeEpochMs = scheduledTimeEpochMs,
-            fencingToken = getActiveFencingToken()
-        )
     }
 
     suspend fun handleTaskCompletion(taskInstance: TaskInstance, result: TaskExecutionResult) {

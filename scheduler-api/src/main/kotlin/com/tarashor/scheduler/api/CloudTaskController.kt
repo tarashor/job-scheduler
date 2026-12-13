@@ -1,5 +1,6 @@
 package com.tarashor.scheduler.api
 
+import com.fasterxml.jackson.annotation.JsonIgnoreProperties
 import com.tarashor.scheduler.core.model.*
 import com.tarashor.scheduler.service.CloudTaskService
 import kotlinx.coroutines.runBlocking
@@ -7,6 +8,11 @@ import org.slf4j.LoggerFactory
 import org.springframework.http.HttpStatus
 import org.springframework.http.ResponseEntity
 import org.springframework.web.bind.annotation.*
+
+@JsonIgnoreProperties(ignoreUnknown = true)
+data class CreateQueueRequest(val queueId: String)
+
+private const val DEFAULT_TASK_QUEUE = "default"
 
 /**
  * REST API Gateway Controller adhering to Google Cloud Tasks specification:
@@ -32,8 +38,10 @@ class CloudTaskController(
     }
 
     @PostMapping("/queues")
-    fun createQueue(@RequestBody queue: QueueSpec): ResponseEntity<QueueSpec> {
-        val created = cloudTaskService.createQueue(queue)
+    fun createQueue(@RequestBody request: CreateQueueRequest): ResponseEntity<QueueSpec> {
+        val queueId = request.queueId.trim()
+        if (queueId.isEmpty()) return ResponseEntity.badRequest().build()
+        val created = cloudTaskService.createQueue(QueueSpec(queueId = queueId))
         return ResponseEntity.status(HttpStatus.CREATED).body(created)
     }
 
@@ -84,6 +92,31 @@ class CloudTaskController(
     ): List<TaskSpec> {
         return cloudTaskService.listTasks(queueId = queueId, status = status)
     }
+
+    @PostMapping("/tasks")
+    fun submitTask(@RequestBody task: TaskSpec): ResponseEntity<TaskSpec> = createTask(DEFAULT_TASK_QUEUE, task)
+
+    @PostMapping("/tasks/series")
+    fun submitTaskSeries(@RequestBody request: TaskSeriesRequest): ResponseEntity<Any> = runBlocking {
+        try {
+            ResponseEntity.status(HttpStatus.CREATED).body(cloudTaskService.scheduleSeries(DEFAULT_TASK_QUEUE, request))
+        } catch (e: IllegalArgumentException) {
+            ResponseEntity.badRequest().body(mapOf("error" to (e.message ?: "Invalid repeat schedule")))
+        }
+    }
+
+    @GetMapping("/tasks")
+    fun listSubmittedTasks(@RequestParam(required = false) status: TaskStatus?): List<TaskSpec> =
+        listTasks(DEFAULT_TASK_QUEUE, status)
+
+    @GetMapping("/tasks/{taskId}")
+    fun getSubmittedTask(@PathVariable taskId: String): ResponseEntity<TaskSpec> = getTask(DEFAULT_TASK_QUEUE, taskId)
+
+    @PostMapping("/tasks/{taskId}/run")
+    fun runSubmittedTask(@PathVariable taskId: String): ResponseEntity<TaskSpec> = runTask(DEFAULT_TASK_QUEUE, taskId)
+
+    @DeleteMapping("/tasks/{taskId}")
+    fun deleteSubmittedTask(@PathVariable taskId: String): ResponseEntity<Void> = deleteTask(DEFAULT_TASK_QUEUE, taskId)
 
     @PostMapping("/queues/{queueId}/tasks")
     fun createTask(

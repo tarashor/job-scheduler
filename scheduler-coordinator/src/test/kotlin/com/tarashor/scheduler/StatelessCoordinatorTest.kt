@@ -5,6 +5,7 @@ import com.tarashor.scheduler.coordinator.SchedulerCoordinator
 import com.tarashor.scheduler.core.model.*
 import com.tarashor.scheduler.queue.InMemoryTaskQueue
 import com.tarashor.scheduler.storage.InMemorySchedulerStorage
+import com.tarashor.scheduler.storage.TASK_SERIES_EVENT
 import com.tarashor.scheduler.worker.WorkerNode
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
@@ -56,35 +57,19 @@ class StatelessCoordinatorTest {
         )
         worker.start()
 
-        // 3. Register an immediate job that both pods will discover concurrently
-        val immediateJob = JobSpec(
-            jobId = "stateless-immediate-job",
-            name = "Stateless Immediate Job",
-            schedule = ScheduleSpec.Immediate,
-            action = JobAction.Shell("echo 'Executed by stateless peer'")
-        )
-        sharedStorage.saveJob(immediateJob)
+        val task = TaskSpec(taskId = "series-run", target = TaskTarget.Simulate(durationMs = 10)).toJobExecution()
+        sharedStorage.saveOutboxEvent(OutboxEvent(
+            eventId = "test-series-event",
+            aggregateType = TASK_SERIES_EVENT,
+            aggregateId = task.executionId,
+            jobExecution = task
+        ))
 
-        // Wait for one of the peer pods to acquire the lock, trigger, and worker to complete
-        var runCompleted = false
-        for (i in 1..25) {
-            val runs = sharedStorage.listRuns().filter { it.jobId == "stateless-immediate-job" }
-            if (runs.isNotEmpty() && runs.first().status == JobStatus.COMPLETED) {
-                runCompleted = true
-                break
-            }
-            delay(100)
+        kotlinx.coroutines.withTimeout(5_000) {
+            while (sharedStorage.getTaskInstance(task.executionId)?.status != TaskStatus.COMPLETED) delay(50)
         }
-
-        assertTrue(runCompleted, "Immediate job should complete via stateless peer dispatch")
-
-        // Crucial verification: EXACTLY 1 run must exist (no duplicate dispatch across active-active peers)
-        val allRuns = sharedStorage.listRuns().filter { it.jobId == "stateless-immediate-job" }
-        assertEquals(1, allRuns.size, "Exactly one run must be executed despite multiple active coordinators")
-
-        val tasks = sharedStorage.getTaskInstancesForRun(allRuns.first().runId)
-        assertEquals(1, tasks.size)
-        assertEquals(JobStatus.COMPLETED, tasks.first().status)
+        assertEquals(0, sharedTaskQueue.queueSize())
+        assertEquals(emptyList(), sharedStorage.fetchPendingSeriesEvents(10))
 
         worker.stop()
         coordPod1.stop()
@@ -120,19 +105,16 @@ class StatelessCoordinatorTest {
         // Crash pod 1 immediately
         pod1.stop()
 
-        // Pod 2 seamlessly triggers and coordinates without any leader election delay
-        val job = JobSpec(
-            jobId = "manual-test-job-on-pod2",
-            name = "Pod 2 Job",
-            schedule = ScheduleSpec.Immediate,
-            action = JobAction.Shell("echo pod2")
-        )
-        sharedStorage.saveJob(job)
-        val run = pod2.triggerJob("manual-test-job-on-pod2", triggerSource = "FAILOVER_TEST")
+        val task = TaskSpec(taskId = "failover-series-run", target = TaskTarget.Simulate(durationMs = 10)).toJobExecution()
+        sharedStorage.saveOutboxEvent(OutboxEvent(
+            eventId = "failover-series-event",
+            aggregateType = TASK_SERIES_EVENT,
+            aggregateId = task.executionId,
+            jobExecution = task
+        ))
 
-        assertNotNull(run)
-        assertEquals(JobStatus.RUNNING, run.status)
-        assertEquals(1, sharedTaskQueue.queueSize())
+        val queued = assertNotNull(sharedTaskQueue.poll(maxWaitMs = 3_000))
+        assertEquals(task.executionId, queued.executionId)
 
         pod2.stop()
     }

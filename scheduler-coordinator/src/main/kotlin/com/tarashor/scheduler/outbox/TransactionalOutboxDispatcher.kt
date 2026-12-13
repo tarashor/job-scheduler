@@ -2,6 +2,7 @@ package com.tarashor.scheduler.outbox
 
 import com.tarashor.scheduler.queue.TaskQueue
 import com.tarashor.scheduler.storage.OutboxStore
+import com.tarashor.scheduler.storage.TASK_SERIES_EVENT
 import kotlinx.coroutines.*
 import org.slf4j.LoggerFactory
 import java.util.concurrent.atomic.AtomicBoolean
@@ -14,7 +15,8 @@ import java.util.concurrent.atomic.AtomicBoolean
 class TransactionalOutboxDispatcher(
     private val outboxStore: OutboxStore,
     private val taskQueue: TaskQueue,
-    private val scope: CoroutineScope = CoroutineScope(Dispatchers.Default + SupervisorJob())
+    private val scope: CoroutineScope = CoroutineScope(Dispatchers.Default + SupervisorJob()),
+    private val seriesOnly: Boolean = false
 ) {
     private val logger = LoggerFactory.getLogger(TransactionalOutboxDispatcher::class.java)
     private val isRunning = AtomicBoolean(false)
@@ -42,13 +44,15 @@ class TransactionalOutboxDispatcher(
      * Returns the number of events dispatched.
      */
     suspend fun dispatchPendingBatch(limit: Int = 100): Int {
-        val pendingEvents = outboxStore.fetchPendingOutboxEvents(limit)
+        val pendingEvents = if (seriesOnly) outboxStore.fetchPendingSeriesEvents(limit)
+        else outboxStore.fetchPendingOutboxEvents(limit)
         if (pendingEvents.isEmpty()) return 0
 
         var dispatchedCount = 0
         for (event in pendingEvents) {
             try {
-                taskQueue.enqueue(event.taskInstance)
+                if (event.aggregateType == TASK_SERIES_EVENT) taskQueue.enqueueSeriesRun(event)
+                else taskQueue.enqueue(event.taskInstance)
                 outboxStore.markOutboxDispatched(event.eventId, System.currentTimeMillis())
                 dispatchedCount++
                 logger.info("Outbox: Dispatched task '${event.taskInstance.taskInstanceId}' to TaskQueue")

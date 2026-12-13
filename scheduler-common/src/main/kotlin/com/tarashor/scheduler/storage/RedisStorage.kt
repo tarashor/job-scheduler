@@ -2,6 +2,7 @@ package com.tarashor.scheduler.storage
 
 import com.tarashor.scheduler.cluster.LeaseStore
 import com.tarashor.scheduler.core.model.*
+import com.tarashor.scheduler.queue.DispatchOrder
 import com.tarashor.scheduler.queue.TaskQueue
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -27,14 +28,30 @@ class RedisStorage(private val pool: JedisPool) : SchedulerStorage, LeaseStore, 
     private val keyTaskInstances = "scheduler:instances"
     private val keyWorkers = "scheduler:workers"
     private val numShards = 16
-    private val keyQueuePrefix = "scheduler:queue:ready"
+    private val normalQueueKeys = List(numShards) { "scheduler:queue:ready:$it" }
+    private val urgentQueueKeys = listOf("scheduler:queue:ready:urgent")
+    private val bulkQueueKeys = listOf("scheduler:queue:ready:bulk")
+    private val dispatchOrder = DispatchOrder()
+    private val keyQueuePayloads = "scheduler:queue:payloads"
+    private val keyQueueProcessing = "scheduler:queue:processing"
+    private val keyQueueProcessingDeadlines = "scheduler:queue:processing:deadlines"
+    private val keyQueueProcessingTokens = "scheduler:queue:processing:tokens"
+    private val keyDispatchedSeriesRuns = "scheduler:queue:series-dispatches"
+    private val leaseKeys = listOf(
+        keyQueuePayloads, keyQueueProcessing, keyQueueProcessingDeadlines, keyQueueProcessingTokens
+    )
+    private val claimLeaseMs = 60_000L
     private val queueRoundRobin = java.util.concurrent.atomic.AtomicInteger(0)
     private val keyDlq = "scheduler:queue:dlq"
     private val keyOutbox = "scheduler:outbox"
 
-    private fun getShardKey(taskInstanceId: String): String {
+    private fun getShardKey(taskInstanceId: String, priority: TaskPriority): String {
         val shardId = (taskInstanceId.hashCode() and 0x7FFFFFFF) % numShards
-        return "$keyQueuePrefix:$shardId"
+        return when (priority) {
+            TaskPriority.URGENT -> urgentQueueKeys.single()
+            TaskPriority.NORMAL -> normalQueueKeys[shardId]
+            TaskPriority.BULK -> bulkQueueKeys.single()
+        }
     }
 
     // --- LEASE STORE (Leader Election) ---
@@ -102,40 +119,129 @@ class RedisStorage(private val pool: JedisPool) : SchedulerStorage, LeaseStore, 
     }
 
     // --- TASK QUEUE ---
-    override suspend fun enqueue(task: TaskInstance): Unit = withContext(Dispatchers.IO) {
-        val queued = task.copy(status = TaskStatus.QUEUED)
+    override suspend fun enqueue(task: TaskInstance) = updateReadyTask(task)
+
+    override suspend fun enqueueSeriesRun(event: OutboxEvent) = updateReadyTask(event.taskInstance, seriesOperation = "dispatch")
+
+    override suspend fun rescheduleSeriesRun(task: TaskInstance) = updateReadyTask(task, seriesOperation = "reschedule")
+
+    override suspend fun cancelSeriesRun(task: TaskInstance) = updateReadyTask(task, seriesOperation = "cancel")
+
+    private suspend fun updateReadyTask(task: TaskInstance, seriesOperation: String = ""): Unit = withContext(Dispatchers.IO) {
+        val queued = task.copy(status = TaskStatus.QUEUED, claimToken = null)
         val payload = json.encodeToString(queued)
-        val shardKey = getShardKey(queued.taskInstanceId)
+        val shardKey = getShardKey(queued.taskInstanceId, queued.priority)
+        val previousShards = TaskPriority.entries.filter { it != queued.priority }
+            .map { getShardKey(queued.taskInstanceId, it) }
         pool.resource.use { jedis ->
-            // Score is scheduledAtEpochMs
-            jedis.zadd(shardKey, queued.scheduledAtEpochMs.toDouble(), payload)
+            jedis.eval(
+                """
+                if ARGV[4] == 'dispatch' and redis.call('HEXISTS', KEYS[3], ARGV[1]) == 1 then return 0 end
+                for index = 4, #KEYS do redis.call('ZREM', KEYS[index], ARGV[1]) end
+                if ARGV[4] == 'cancel' then
+                    redis.call('ZREM', KEYS[2], ARGV[1])
+                    redis.call('HDEL', KEYS[1], ARGV[1])
+                else
+                    redis.call('HSET', KEYS[1], ARGV[1], ARGV[2])
+                    redis.call('ZADD', KEYS[2], ARGV[3], ARGV[1])
+                end
+                if ARGV[4] ~= '' then redis.call('HSET', KEYS[3], ARGV[1], '1') end
+                return 1
+                """.trimIndent(),
+                listOf(keyQueuePayloads, shardKey, keyDispatchedSeriesRuns) + previousShards,
+                listOf(queued.taskInstanceId, payload, queued.scheduledAtEpochMs.toString(), seriesOperation)
+            )
         }
-        logger.info("Redis: Enqueued task '${task.taskInstanceId}' to shard '$shardKey' scheduled for ${task.scheduledAtEpochMs}ms")
+        logger.debug("Redis: Updated ready task '${task.taskInstanceId}' on shard '$shardKey'")
     }
 
-    override suspend fun poll(lookaheadMs: Long, maxWaitMs: Long): TaskInstance? = withContext(Dispatchers.IO) {
+    override suspend fun poll(lookaheadMs: Long, maxWaitMs: Long, urgentOnly: Boolean): TaskInstance? = withContext(Dispatchers.IO) {
         val deadline = System.currentTimeMillis() + maxWaitMs
         while (System.currentTimeMillis() <= deadline) {
             val now = System.currentTimeMillis()
-            val threshold = (now + lookaheadMs).toDouble()
+            val threshold = now + lookaheadMs
             val startIdx = (queueRoundRobin.getAndIncrement() and 0x7FFFFFFF) % numShards
-
-            pool.resource.use { jedis ->
-                for (i in 0 until numShards) {
-                    val shardKey = "$keyQueuePrefix:${(startIdx + i) % numShards}"
-                    val items = jedis.zrangeByScore(shardKey, 0.0, threshold, 0, 1)
-                    if (items.isNotEmpty()) {
-                        val raw = items.first()
-                        val removed = jedis.zrem(shardKey, raw)
-                        if (removed > 0) {
-                            return@withContext json.decodeFromString<TaskInstance>(raw)
-                        }
-                    }
+            val claimToken = UUID.randomUUID().toString()
+            val readyKeys = dispatchOrder.next(urgentOnly).flatMap { priority ->
+                when (priority) {
+                    TaskPriority.URGENT -> urgentQueueKeys
+                    TaskPriority.NORMAL -> List(numShards) { normalQueueKeys[(startIdx + it) % numShards] }
+                    TaskPriority.BULK -> bulkQueueKeys
                 }
+            }
+
+            val payload = pool.resource.use { jedis ->
+                jedis.eval(
+                    """
+                    for index = 5, #KEYS do
+                        local shard = KEYS[index]
+                        local ids = redis.call('ZRANGE', shard, '-inf', ARGV[1], 'BYSCORE', 'LIMIT', 0, 1)
+                        if #ids > 0 then
+                            local id = ids[1]
+                            local payload = redis.call('HGET', KEYS[1], id)
+                            redis.call('ZREM', shard, id)
+                            if payload then
+                                redis.call('HSET', KEYS[2], id, payload)
+                                redis.call('ZADD', KEYS[3], ARGV[2], id)
+                                redis.call('HSET', KEYS[4], id, ARGV[3])
+                                redis.call('HDEL', KEYS[1], id)
+                                return payload
+                            end
+                        end
+                    end
+                    return nil
+                    """.trimIndent(),
+                    leaseKeys + readyKeys,
+                    listOf(threshold.toString(), (now + claimLeaseMs).toString(), claimToken)
+                ) as? String
+            }
+            if (payload != null) {
+                return@withContext json.decodeFromString<TaskInstance>(payload).copy(claimToken = claimToken)
             }
             kotlinx.coroutines.delay(min(100L, maxWaitMs))
         }
         return@withContext null
+    }
+
+    override suspend fun ack(task: TaskInstance): Boolean = withContext(Dispatchers.IO) {
+        pool.resource.use { jedis ->
+            val removed = jedis.eval(
+                """
+                if redis.call('HGET', KEYS[3], ARGV[1]) ~= ARGV[2] then return 0 end
+                if redis.call('ZREM', KEYS[2], ARGV[1]) == 1 then
+                    redis.call('HDEL', KEYS[1], ARGV[1])
+                    redis.call('HDEL', KEYS[3], ARGV[1])
+                    return 1
+                end
+                return 0
+                """.trimIndent(),
+                listOf(keyQueueProcessing, keyQueueProcessingDeadlines, keyQueueProcessingTokens),
+                listOf(task.taskInstanceId, task.claimToken ?: "")
+            )
+            removed == 1L
+        }
+    }
+
+    override suspend fun reapExpired(limit: Int): Int = withContext(Dispatchers.IO) {
+        var reclaimed = 0
+        pool.resource.use { jedis ->
+            val now = System.currentTimeMillis().toDouble()
+            val ids = jedis.zrangeByScore(keyQueueProcessingDeadlines, 0.0, now, 0, limit)
+            for (id in ids) {
+                val removed = jedis.zrem(keyQueueProcessingDeadlines, id)
+                if (removed == 1L) {
+                    val payload = jedis.hget(keyQueueProcessing, id)
+                    jedis.hdel(keyQueueProcessing, id)
+                    jedis.hdel(keyQueueProcessingTokens, id)
+                    if (payload != null) {
+                        val task = json.decodeFromString<TaskInstance>(payload)
+                        enqueue(task.copy(status = TaskStatus.QUEUED, claimToken = null, scheduledAtEpochMs = System.currentTimeMillis()))
+                        reclaimed++
+                    }
+                }
+            }
+        }
+        reclaimed
     }
 
     override suspend fun requeueWithBackoff(task: TaskInstance, reason: String): TaskInstance = withContext(Dispatchers.IO) {
@@ -160,6 +266,7 @@ class RedisStorage(private val pool: JedisPool) : SchedulerStorage, LeaseStore, 
             scheduledAtEpochMs = nextScheduledAt,
             assignedWorkerId = null,
             startedAtEpochMs = null,
+            claimToken = null,
             error = reason
         )
 
@@ -196,6 +303,7 @@ class RedisStorage(private val pool: JedisPool) : SchedulerStorage, LeaseStore, 
                 status = TaskStatus.QUEUED,
                 attempt = 1,
                 error = null,
+                claimToken = null,
                 scheduledAtEpochMs = System.currentTimeMillis()
             )
             enqueue(resetTask)
@@ -205,11 +313,7 @@ class RedisStorage(private val pool: JedisPool) : SchedulerStorage, LeaseStore, 
 
     override suspend fun queueSize(): Int = withContext(Dispatchers.IO) {
         pool.resource.use { jedis ->
-            var total = 0
-            for (i in 0 until numShards) {
-                total += jedis.zcard("$keyQueuePrefix:$i").toInt()
-            }
-            total
+            (normalQueueKeys + urgentQueueKeys + bulkQueueKeys).sumOf { jedis.zcard(it) }.toInt()
         }
     }
 
@@ -346,4 +450,3 @@ class RedisStorage(private val pool: JedisPool) : SchedulerStorage, LeaseStore, 
     override fun deleteTask(taskId: String): Boolean = taskStore.deleteTask(taskId)
     override fun purgeQueue(queueId: String): Int = taskStore.purgeQueue(queueId)
 }
-

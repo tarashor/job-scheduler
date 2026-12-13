@@ -5,14 +5,14 @@
 [![Spring Boot](https://img.shields.io/badge/Spring%20Boot-3.4.3-brightgreen.svg)](https://spring.io/projects/spring-boot)
 [![Redis](https://img.shields.io/badge/Redis-7%20Alpine-red.svg)](https://redis.io)
 [![PostgreSQL](https://img.shields.io/badge/PostgreSQL-16%2B-blue.svg)](https://www.postgresql.org)
-[![Docker Compose](https://img.shields.io/badge/Docker%20Compose-Ready-blue.svg)]()
-[![Tests](https://img.shields.io/badge/Tests-Passing-brightgreen.svg)]()
+![Docker Compose](https://img.shields.io/badge/Docker%20Compose-Ready-blue.svg)
+![Tests](https://img.shields.io/badge/Tests-Gradle-brightgreen.svg)
 
-Високонавантажений розподілений планувальник завдань (**High-Throughput Distributed Job Scheduler**), декомпонований на **незалежні контейнеризовані мікросервіси** за канонічним архітектурним патерном **Database-per-Microservice** та спроєктований за вимогами System Design співбесід на рівні Staff/Principal Engineer у Google, Meta, Uber та Netflix:
+Планувальник приймає разові, відкладені та повторні завдання через REST API або веб-панель. Клієнт може задати пріоритет. Планувальник сам обирає внутрішню чергу, а воркери виконують HTTP-запити, локальні Shell-команди або симуляції.
 
-* **Redis 7 (Ядро черг та координації)**: Головний розподілений рушій координації, лідерського арбітражу (`SET NX PX`), реєстру воркерів із heartbeats, DLQ та **16-шардованої черги затримок на Sorted Sets (ZSET)**. Детерміноване хешування ліквідує Single-Thread Bottleneck двигуна Redis, знижуючи навантаження з $10{,}000\text{ QPS}$ до $\approx 625\text{ QPS}$ на шард та забезпечуючи $O(\log N)$ затримку витягування.
-* **PostgreSQL 16 (Реляційне ACID-сховище метаданих)**: Персистентне зберігання специфікацій завдань (`JobSpec`), конфігурацій черг (`QueueSpec`), виконуваних дій (`JobAction`), повного аудиту запусків (`job_runs`), а також **Transactional Outbox** (`outbox_events`) для усунення Dual-Write проблеми під час відправки завдань у чергу.
-* **Автономний Fallback-режим**: За потреби система здатна функціонувати в автономному режимі на чистому **PostgreSQL 16** за рахунок конкурентного витягування через `SELECT ... FOR UPDATE SKIP LOCKED` та лізингу `cluster_leases`.
+- **Redis 7** зберігає готові й відкладені завдання, активні захоплення, реєстр воркерів, ліз координатора та чергу помилок (DLQ).
+- **PostgreSQL 16** зберігає метадані й стан виконання. Для серії повторів одна транзакція записує план, усі запуски та події Outbox.
+- **Режим без Redis** використовує PostgreSQL для черги з `FOR UPDATE SKIP LOCKED`, реєстру воркерів і лізу координатора.
 
 ---
 
@@ -20,7 +20,7 @@
 1. [Мікросервісна декомпозиція](#1-мікросервісна-декомпозиція)
    - [Архітектурна топологія](#архітектурна-топологія)
    - [Діаграма послідовності (Sequence Diagram)](#діаграма-послідовності-sequence-diagram)
-   - [Ролі та обов'язки мікросервісів](#ролі-та-обов-язки-мікросервісів)
+   - [Ролі та обов'язки мікросервісів](#ролі-та-обовязки-мікросервісів)
 2. [Ядро координації та черг на Redis 7](#2-ядро-координації-та-черг-на-redis-7)
    - [16-шардована відкладена черга (Sharded Sorted Sets)](#16-шардована-відкладена-черга-sharded-sorted-sets)
    - [Розподілений лідерський лізинг та Fencing Tokens (SET NX PX)](#розподілений-лідерський-лізинг-та-fencing-tokens-set-nx-px)
@@ -36,12 +36,12 @@
    - [Опис доменних моделей коду](#опис-доменних-моделей-коду)
    - [Матриця фізичного зберігання: Де що зберігається](#матриця-фізичного-зберігання-де-що-зберігається)
    - [SQL DDL Схеми таблиць у PostgreSQL](#sql-ddl-схеми-таблиць-у-postgresql)
-5. [Поглиблені теми для системного дизайну (Deep Dives)](#5-поглиблені-теми-для-системного-дизайну-deep-dives)
+5. [Поглиблені теми для системного дизайну](#5-поглиблені-теми-для-системного-дизайну)
    - [Збої воркерів: Сценарій 1 (до виконання) та Сценарій 2 (після виконання, до ACK)](#збої-воркерів-сценарій-1-до-виконання-та-сценарій-2-після-виконання-до-ack)
    - [Чому неможливий мережевий Exactly-Once та як реалізовано Effectively Exactly-Once](#чому-неможливий-мережевий-exactly-once-та-як-реалізовано-effectively-exactly-once)
    - [Захист від Split-Brain через Fencing Tokens](#захист-від-split-brain-через-fencing-tokens)
    - [Детальне архітектурне обґрунтування: Чому обрано Redis/Postgres замість Kafka](#детальне-архітектурне-обґрунтування-чому-обрано-redispostgres-замість-kafka)
-   - [Worker-Side Hashed Timing Wheel (< 50ms точність)](#worker-side-hashed-timing-wheel--50ms-точність)
+   - [Точність старту завдань](#точність-старту-завдань)
 6. [Багатомодульна структура кодової бази](#6-багатомодульна-структура-кодової-бази)
 7. [Запуск мікросервісів](#7-запуск-мікросервісів)
    - [Варіант A: Docker Compose (Redis 7 + PostgreSQL 16 + Мікросервіси)](#варіант-a-docker-compose-redis-7--postgresql-16--мікросервіси)
@@ -54,182 +54,163 @@
 
 ## 1. Мікросервісна декомпозиція
 
-Замість монолітної структури система розділена на спеціалізовані, незалежно розгортані мікросервісні субпроєкти:
+Compose запускає API, координаторів і воркерів як окремі процеси. Nginx розподіляє HTTP-запити між репліками API. Усі компоненти використовують спільні Redis та PostgreSQL через окремі адаптери сховищ.
 
 ### Архітектурна топологія
 
 ```mermaid
 flowchart TD
-    ClientSvc["Клієнтські мікросервіси<br/>(Order, Billing, Analytics)"] -->|"REST / HTTP"| API["1. scheduler-api Мікросервіс<br/>(Порт :8080)"]
-    
-    subgraph APIDatabase ["Доменна БД API (Database-per-Microservice)"]
-        MetaDB[("Metadata DB: SQLite / PostgreSQL<br/>• Специфікації завдань (JobSpec)<br/>• Виконувані дії (JobAction)<br/>• Cron-розклади")]
-    end
-    API <-->|"CRUD метаданих завдань"| MetaDB
+    Client["REST-клієнт або веб-панель"] -->|"HTTP :8080"| Proxy["Nginx · scheduler-api-proxy"]
+    Proxy --> API["scheduler-api · репліки"]
 
-    subgraph StorageLayer ["Шар координації та черг: Redis / PostgreSQL"]
-        Redis[("Redis 7 / PostgreSQL<br/>• Шардована черга затримок (ZSET / SKIP LOCKED)<br/>• Лізингові блокування (SET NX / Leases)<br/>• Реєстр воркерів & Heartbeats")]
+    subgraph Coordinators["Координатори Compose"]
+        C1["scheduler-coordinator-1"]
+        C2["scheduler-coordinator-2"]
     end
 
-    API -->|"Trigger / Enqueue готових завдань"| Redis
-
-    subgraph CoordinatorPods ["2. scheduler-coordinator Мікросервіси"]
-        C1["Coordinator Под 1<br/>(Активний лідер)"]
-        C2["Coordinator Под 2<br/>(Standby гарячий резерв)"]
-        C1 -.->|"Продовження лізу (кожні 2с)"| Redis
-        C2 -.->|"Відстеження завершення лізу"| Redis
+    subgraph Workers["Воркери Compose"]
+        W1["scheduler-worker-1 · репліки"]
+        W2["scheduler-worker-2 · worker-beta"]
     end
 
-    C1 <-->|"Читання розкладів"| MetaDB
-    C1 -- "Таймер розкладу завдань<br/>Диспетчеризація завдань<br/>Reaper завислих воркерів" --> Redis
+    PG[("PostgreSQL 16<br/>Завдання, серії, стан, Outbox")]
+    Redis[("Redis 7<br/>Готові завдання, захоплення, DLQ,<br/>ліз координатора, heartbeats")]
+    Target["HTTP-ціль"]
+    Shell["Shell / симуляція в контейнері воркера"]
 
-    subgraph WorkerPool ["3. scheduler-worker Мікросервісні поди (Stateless)"]
-        W1["Воркер-под Alpha<br/>(Stateless, місткість: 4)"]
-        W2["Воркер-под Beta<br/>(Stateless, місткість: 4)"]
-    end
+    API <-->|"Метадані, серії та статуси"| PG
+    API <-->|"Постановка разових завдань, стан черги та DLQ"| Redis
 
-    Redis -- "Pull готових завдань (Backpressure)" --> W1
-    Redis -- "Pull готових завдань (Backpressure)" --> W2
+    C1 <-->|"Outbox серій та стан виконання"| PG
+    C2 <-->|"Outbox серій та стан виконання"| PG
+    C1 <-->|"Ліз, публікація серій та відновлення"| Redis
+    C2 <-->|"Ліз, публікація серій та відновлення"| Redis
 
-    W1 -- "Heartbeats (кожні 2с)" --> Redis
-    W2 -- "Heartbeats (кожні 2с)" --> Redis
-
-    W1 -.->|"HTTP Вебхуки / Shell скрипти"| TargetSvc["Цільові бізнес-мікросервіси"]
-    W2 -.->|"HTTP Вебхуки / Shell скрипти"| TargetSvc
+    W1 <-->|"Забір готових завдань, ACK та heartbeats"| Redis
+    W2 <-->|"Забір готових завдань, ACK та heartbeats"| Redis
+    W1 -->|"Стан виконання й результат"| PG
+    W2 -->|"Стан виконання й результат"| PG
+    W1 --> Target
+    W2 --> Target
+    W1 --> Shell
+    W2 --> Shell
 ```
 
 ---
 
 ### Діаграма послідовності (Sequence Diagram)
 
-Діаграма демонструє наскрізний життєвий цикл атомарного завдання: від реєстрації клієнтським мікросервісом у PostgreSQL, гарантованого відправлення через Transactional Outbox у шардовану чергу Redis/Postgres, до забору Stateless-воркером через Pull-backpressure, виконання HTTP/Shell-дії та оновлення статусу запуску.
+Серія повторів зберігається однією транзакцією. Кожен запуск отримує власний ідентифікатор, час та статус.
 
 ```mermaid
 sequenceDiagram
-    autonumber
-    actor Client as Клієнтський мікросервіс
-    participant API as scheduler-api (Stateless Шлюз)
-    participant PG as PostgreSQL (Metadata & Outbox)
-    participant Coord as scheduler-coordinator (Stateless / Leader)
-    participant Redis as Redis / PostgreSQL (Черга & Лізи)
-    participant Worker as scheduler-worker (Stateless Pod)
-    participant Target as Цільовий мікросервіс (HTTP / Shell)
+    actor Client as Клієнт
+    participant API as scheduler-api
+    participant PG as PostgreSQL
+    participant Coord as scheduler-coordinator
+    participant Redis as Redis
+    participant Worker as scheduler-worker
+    participant Action as HTTP / Shell / симуляція
 
-    Note over Client,PG: 1. Реєстрація атомарного завдання
-    Client->>API: POST /api/jobs (Атомарний JobSpec: Cron / Immediate / OneOff)
-    API->>PG: INSERT INTO jobs (JobSpec з дією JobAction)
-    API-->>Client: 201 Created
-
-    Note over Client,Redis: 2. Тригеринг та Transactional Outbox
-    Client->>API: POST /api/jobs/{id}/trigger
-    API->>PG: BEGIN TRANSACTION: Створення JobRun + OutboxEvent
-    API->>PG: COMMIT
-    API-->>Client: 202 Accepted (RunId згенеровано)
-
-    Note over Coord,Redis: 3. Outbox Dispatcher або активний таймер
-    Coord->>PG: Опитування pending outbox подій
-    Coord->>Redis: Enqueue готового запуску в шардовану чергу ZSET / SKIP LOCKED
-    Coord->>PG: Оновлення OutboxEvent: DISPATCHED
-
-    Note over Redis,Worker: 4. Worker забирає завдання (Pull з Backpressure)
-    Worker->>Redis: ZPOPMIN / SKIP LOCKED (score <= now)
-    Redis-->>Worker: Екземпляр JobRun (JobAction: HTTP / Shell)
-    Worker->>Redis: Оновлення статусу JobRun: RUNNING
-
-    par Виконання дії та фоновий Heartbeat
-        Worker->>Target: HTTP POST /v1/charge (з Idempotency-Key)
-        Target-->>Worker: 200 OK (Виконано успішно)
-    and Періодичний Heartbeat воркера
-        Worker->>Redis: Heartbeat: status=HEALTHY, activeTasks=[runId]
+    alt Разове або відкладене завдання
+        Client->>API: POST /api/tasks
+        API->>PG: Зберегти завдання й стан виконання
+        API->>Redis: Поставити завдання в чергу
+        API-->>Client: 201 Created, TaskSpec
+    else Серія повторних запусків
+        Client->>API: POST /api/tasks/series
+        API->>PG: Одна транзакція для серії, запусків та Outbox
+        API-->>Client: 201 Created, TaskSeries
+        Coord->>PG: Прочитати події серій зі статусом PENDING
+        Coord->>Redis: Поставити запуски в чергу з дедуплікацією
+        Coord->>PG: Позначити події DISPATCHED
     end
 
-    Worker->>Redis: Оновлення JobRun: status=COMPLETED (з результатом JSON)
-
-    Note over Client,API: 5. Отримання результату
-    Client->>API: GET /api/runs/{runId}
-    API->>Redis: Читання стану JobRun
-    Redis-->>API: JobRun COMPLETED
-    API-->>Client: 200 OK (Результат виконання)
+    Worker->>Redis: Захопити завдання з часом старту до поточного моменту включно
+    Redis-->>Worker: TaskInstance і claimToken
+    Worker->>PG: Записати RUNNING і час старту
+    Worker->>Action: Почати виконання
+    Action-->>Worker: Результат
+    opt Відновлювана помилка або вичерпано спроби
+        Worker->>Redis: Поставити повтор із затримкою або додати до DLQ
+    end
+    Worker->>PG: Зберегти стан і результат спроби
+    Worker->>Redis: Підтвердити захоплення через ACK
+    Client->>API: GET /api/tasks/{taskId}
+    API->>PG: Прочитати завдання та стан виконання
+    API-->>Client: 200 OK, TaskSpec
 ```
 
 ---
 
 ### Ролі та обов'язки мікросервісів
 
-| Мікросервіс | Модуль коду | Власна база даних | Стратегія масштабування | Основна відповідальність |
+| Мікросервіс | Модуль коду | Сховища в Compose | Стратегія масштабування | Основна відповідальність |
 | :--- | :--- | :--- | :--- | :--- |
-| **`scheduler-api`** | `scheduler-api` | **PostgreSQL 16** (Метадані) + **Redis 7** (Черги) | Stateless ($N$ реплік за Ingress) | Вхідний REST API для черг і завдань, збереження метаданих (`JobSpec`), дедуплікація за `taskId`, інтерактивна веб-панель керування. |
-| **`scheduler-coordinator`** | `scheduler-coordinator` | **PostgreSQL 16** (Outbox) + **Redis 7** (Лізи/Черга) | Active-Active / Standby | Вибори лідера (`SET NX PX` з Fencing Tokens), Transactional Outbox диспетчеризація, моніторинг воркерів та Reaper завислих вузлів. |
-| **`scheduler-worker`** | `scheduler-worker` | **Stateless (Підключення виключно до Redis)** | Горизонтальне HPA ($N$ подів) | Повністю без збереження стану. Здійснює Pull готових завдань із 16 шардів Redis ZSET, виконує HTTP/Shell дії, шле heartbeats у `scheduler:workers`. |
-| **`scheduler-common`** | `scheduler-common` | — | Спільна бібліотека | Чисті доменні моделі (`QueueSpec`, `TaskSpec`, `JobSpec`), черги `TaskQueue`, адаптери Redis 7, PostgreSQL 16, SQLite. |
+| **`scheduler-api`** | `scheduler-api` | PostgreSQL + Redis | Репліки за Nginx | REST API, веб-панель, створення завдань і серій, перегляд результатів. |
+| **`scheduler-coordinator`** | `scheduler-coordinator` | PostgreSQL + Redis | Два активні вузли, які також вибирають лідера | Публікація подій серій, відновлення прострочених захоплень і завдань зниклих воркерів. |
+| **`scheduler-worker`** | `scheduler-worker` | Redis + PostgreSQL | Репліки і слоти виконання | Забір готових завдань, виконання дій, запис статусу в PostgreSQL, heartbeats та ACK у Redis. |
+| **`scheduler-common`** | `scheduler-common` | — | Спільна бібліотека | Доменні моделі, прикладні сервіси, інтерфейси й адаптери сховищ. |
 
 ---
 
 ## 2. Ядро координації та черг на Redis 7
 
-В основі системи лежить **Redis 7** як високошвидкісне in-memory сховище з субмілісекундним часом відгуку для черг затримок, розподілених блокувань та кластерної телеметрії:
+Redis зберігає чергу виконання та оперативний стан кластера. Бали в ZSET — часові мітки у мілісекундах від Unix epoch.
 
-```
-┌─────────────────────────────────────────────────────────────────────────────┐
-│                       REDIS 7 DISTRIBUTED ENGINE                            │
-│                                                                             │
-│  16-Sharded TaskQueue (ZSET)                                               │
-│  ├── scheduler:queue:ready:0  [score = scheduled_at] ──► TaskInstance Alpha│
-│  ├── scheduler:queue:ready:1  [score = scheduled_at] ──► TaskInstance Beta │
-│  └── scheduler:queue:ready:15 [score = scheduled_at] ──► TaskInstance Gamma│
-│                                                                             │
-│  Leader Election & Coordination (SET NX PX)                                 │
-│  ├── scheduler:lease:leader       ──► {"leaderId": "coord-1", "token": 42} │
-│  └── scheduler:lease:fencing_seq  ──► 42 (Atomic INCR)                     │
-│                                                                             │
-│  Worker Registry & Telemetry (Hash)                                         │
-│  └── scheduler:workers ──► {"worker-1": {"status":"HEALTHY", "load": 2}}   │
-│                                                                             │
-│  Dead Letter Queue (DLQ)                                                    │
-│  └── scheduler:queue:dlq ──► Poison tasks after maxRetries                  │
-└─────────────────────────────────────────────────────────────────────────────┘
+```text
+Redis 7
+├── Готові й відкладені завдання
+│   ├── scheduler:queue:ready:{0..15}      ZSET · NORMAL, ID → час запуску
+│   ├── scheduler:queue:ready:urgent       ZSET · URGENT, ID → час запуску
+│   ├── scheduler:queue:ready:bulk         ZSET · BULK, ID → час запуску
+│   └── scheduler:queue:payloads           Hash · ID → TaskInstance
+├── Активні захоплення
+│   ├── scheduler:queue:processing        Hash · ID → TaskInstance
+│   ├── scheduler:queue:processing:deadlines  ZSET · ID → кінець лізу
+│   └── scheduler:queue:processing:tokens    Hash · ID → claimToken
+├── scheduler:queue:series-dispatches     Hash · маркери доставки запусків серій
+├── scheduler:queue:dlq                   Hash · ID запису → DeadLetterEntry
+├── scheduler:workers                    Hash · ID воркера → WorkerInfo
+├── scheduler:lease:leader               String з TTL · LeaderLease
+└── scheduler:lease:fencing_seq          Лічильник INCR
 ```
 
 ### 16-шардована відкладена черга (Sharded Sorted Sets)
 
-Збереження всіх завдань в одному ключі `scheduler:queue:ready` на високому навантаженні ($10{,}000\text{ QPS}$) призводить до **Single-Thread Bottleneck** у Redis через складність $O(\log N)$ операцій `ZADD` та `ZPOPMIN`, а також створює високу конкуренцію між воркерами.
+- `NORMAL` розподіляється між 16 ZSET за формулою `(taskInstanceId.hashCode() and 0x7FFFFFFF) % 16`. Для `URGENT` і `BULK` використовуються окремі ZSET.
+- Початковий шард `NORMAL` змінюється за round-robin. Порядок перегляду пріоритетів визначає `DispatchOrder`.
+- Один виклик Lua переглядає відповідні ZSET через `ZRANGE … BYSCORE` і атомарно переносить знайдене готове завдання в `processing`. Скрипт записує токен і строк захоплення.
+- Воркери забирають завдання лише після часу старту. Після завершення обробки ACK із відповідним `claimToken` прибирає активне захоплення.
 
-**Реалізація у коді ([`RedisStorage.kt`](file:///Users/tarasgoriachko/projects/private/job-scheduler/scheduler-common/src/main/kotlin/com/tarashor/scheduler/storage/RedisStorage.kt#L29-L38))**:
-- Кількість шардів: `numShards = 16`.
-- Детерміноване шардування завдання за його ідентифікатором:
-  $$\text{shardId} = (|\text{taskInstanceId.hashCode()}|) \pmod{16}$$
-- Кожен шард являє собою незалежний Sorted Set `scheduler:queue:ready:{0..15}` зі значенням `score = scheduledTimeEpochMs`.
-- **Зниження навантаження**: З $10{,}000\text{ QPS}$ до $\approx 625\text{ QPS}$ на шард.
-- **Round-Robin опитування**: Воркери паралельно опитують шарди через атомарний лічильник `AtomicInteger`, виключаючи нерівномірний перекіс (Skew).
-- Завдання з $\text{score} \le \text{now}$ вважаються готовими до негайного витягування через атомарне читання `ZRANGEBYSCORE` та `ZREM`.
+[Реалізація черги Redis](scheduler-common/src/main/kotlin/com/tarashor/scheduler/storage/RedisStorage.kt)
 
 ### Розподілений лідерський лізинг та Fencing Tokens (SET NX PX)
 
-Для забезпечення безперебійної роботи кластера координаторів реалізовано лідерський лізинг поверх Redis:
-- **Атомарне захоплення лізу**:
+- Координатор намагається захопити `scheduler:lease:leader` через `SET … NX PX`. Типовий строк лізу — 6 секунд, інтервал перевірки й подовження — 2 секунди.
   ```redis
-  SET scheduler:lease:leader <LeaderLease_JSON> NX PX 5000
+  SET scheduler:lease:leader <LeaderLease_JSON> NX PX 6000
   ```
-- **Монотонний Fencing Token**: При кожній спробі захоплення викликається атомарна команда `INCR scheduler:lease:fencing_seq`. Отриманий номер токена монотонно зростає ($E_{k+1} = E_k + 1$).
-- **Захист від Split-Brain**: Якщо лідер завис у GC-паузі або зазнав мережевого розділення (Network Partition), інший координатор перехоплює ліз із більшим токеном. Операції старого лідера відхиляються застарілим номером токена.
+- Кожна спроба Redis-захоплення виконує `INCR scheduler:lease:fencing_seq`. Токени успішних лізів можуть мати пропуски.
+- Обидва координатори Compose працюють у режимі active-active для Outbox і відновлення завдань. API повертає ID і токен поточного лізу в `/api/health`.
 
 ### Реєстр воркерів, Heartbeats та Reaper завислих вузлів
 
-- **Реєстр**: Усі активні воркери реєструються в Redis-хеші `scheduler:workers`.
-- **Серцебиття (Heartbeat)**: Кожні 2 секунди кожен воркер виконує `HSET`, оновлюючи свій статус (`HEALTHY`), поточне навантаження (`currentLoad`) та список виконуваних у цей момент завдань (`activeTaskIds`).
-- **Reaper завислих воркерів**: Активний лідер координує фоновий процес `WorkerReconciliationService`. Якщо воркер не надсилав серцебиття понад 6 секунд, його статус переводиться в `DEAD`, а закріплені за ним завдання автоматично повертаються назад у шардовану чергу Redis.
+- Воркер приблизно кожні 2 секунди оновлює `scheduler:workers`. Запис містить статус, місткість, поточне навантаження та ID активних завдань.
+- Під час типового циклу координатора раз на секунду `WorkerReconciliationService` перевіряє записи. Воркер зі статусом `HEALTHY` переходить у `DEAD` після більш ніж 8 секунд без heartbeat. Координатор знаходить його активні завдання в історії виконання і застосовує політику повторів.
+- Окремий reaper перевіряє строк захоплення в черзі. Для Redis він становить 60 секунд від захоплення, після чого прострочене завдання може знову стати доступним.
 
 ### Dead Letter Queue (DLQ) та повторна обробка
 
-- Якщо під час виконання завдання виникає помилка і лічильник спроб перевищує налаштований `maxAttempts`, завдання не відкидається мовчки, а атомарно переноситься у `scheduler:queue:dlq`.
-- Запис DLQ (`DeadLetterEntry`) містить повний контекст: опис помилки, кількість спроб, час збою та оригінальний payload.
-- Завдання з DLQ можна повторно запустити через REST API `POST /api/dlq/{id}/retry` або через кнопку в інтерактивній веб-панелі.
+- Перша спроба має номер `1`. Після невдалої спроби черга планує повтор з експоненційною затримкою та випадковим зсувом. Після вичерпання `maxAttempts` виконання отримує стан `DEAD_LETTER`.
+- Redis зберігає `DeadLetterEntry` в хеші `scheduler:queue:dlq`. Запис містить дію, номер спроби, причину помилки й час збою.
+- `POST /api/dlq/{id}/retry` або кнопка **Retry** скидає номер спроби до `1` і повертає завдання в чергу з поточним часом старту.
 
 ### Token Bucket Rate Limiting та Concurrency Control
 
-- **Token Bucket**: Контроль середньої швидкості диспетчеризації (`maxDispatchesPerSecond`) та максимального сплеску (`maxBurstSize`) для кожної черги індивідуально.
-- **Concurrency Semaphore**: Жорстке обмеження кількості паралельно активних завдань (`maxConcurrentDispatches`), що запобігає перевантаженню цільових мікросервісів.
-- **Керування станом черги**: Підтримка операцій `Pause` (призупинення диспетчеризації), `Resume` (відновлення) та `Purge` (миттєве очищення очікуваних завдань).
+- У Compose паралельність задає `WORKER_CAPACITY`, типово `4` слоти на репліку. `WORKER_URGENT_SLOTS` резервує частину слотів для `URGENT`, типово `0`. Спільні слоти беруть завдання всіх пріоритетів.
+- `QueueRateLimiterRegistry` і `QueueDispatchService` містять окрему реалізацію push-диспетчеризації з Token Bucket. Compose використовує pull-цикл воркерів, тому поля `rateLimits` у відповіді API мають значення для сумісності.
+- `Pause` і `Resume` оновлюють стан у каталозі черг. `Purge` видаляє записи очікуваних завдань із каталогу. Pull-цикл Compose працює окремо від цих операцій над каталогом.
 
 ---
 
@@ -237,53 +218,72 @@ sequenceDiagram
 
 ### Вирішення проблеми Dual-Write через Transactional Outbox Pattern
 
-У розподілених системах одночасний запис у реляційну базу даних та повідомлення в зовнішню чергу (Dual-Write) створює критичну точку відмови:
-- Якщо сервіс спочатку збереже запис у БД, а потім спробує надіслати подію в Redis, збій мережі призведе до **втрати завдання**.
-- Якщо сервіс спочатку відправить завдання в Redis, а транзакція в БД відкотиться (Rollback), воркер почне обробляти **неіснуюче завдання**.
+Запис метаданих у PostgreSQL і постановка завдання в Redis є двома окремими операціями. Збій між ними може залишити збережене завдання без запису в черзі.
 
-**Наше рішення**:
-1. **Атомарний Transactional Outbox**: При реєстрації або ручному запуску завдання `scheduler-api` відкриває ACID-транзакцію в PostgreSQL:
-   ```sql
-   BEGIN;
-   INSERT INTO job_runs (run_id, job_id, status, triggered_at, ...) VALUES (...);
-   INSERT INTO outbox_events (event_id, aggregate_type, aggregate_id, status, ...) VALUES (...);
-   COMMIT;
-   ```
-2. **Гарантована доставка**: Фоновий диспетчер `TransactionalOutboxDispatcher` опитує таблицю `outbox_events` за індексом `WHERE status = 'PENDING'`, публікує завдання у 16-шардовану чергу Redis ZSET, і лише після успішного підтвердження переводить статус події у `DISPATCHED`.
+1. Для `POST /api/tasks/series` PostgreSQL зберігає `cloud_task_series`, записи в `cloud_tasks` і `task_instances` та події в `outbox_events` в одній транзакції. Повторний запит за тим самим `seriesId` повертає збережений план.
+2. Обидва координатори приблизно кожні 500 мс читають до 100 очікуваних подій серій за цикл. Lua-скрипт записує маркер доставки разом із завданням у Redis. Після успішної публікації координатор позначає подію `DISPATCHED`.
+3. Разове `POST /api/tasks` зберігає стан і ставить завдання в чергу безпосередньо в межах запиту. Транзакційний шлях PostgreSQL з Outbox описаний для серій.
 
 ### Канонічна архітектура «Database-per-Microservice»
 
-- **`scheduler-api` та `scheduler-coordinator`** мають доступ до PostgreSQL для надійного збереження конфігурацій завдань, розкладів та аудиту.
-- **`scheduler-worker`** є повністю бездисковим і **Stateless**. Воркери підключаються виключно до Redis, забирають готові пакети завдань, виконують бізнес-дії та повертають результат.
+Код розділяє інтерфейси сховищ на доменні порти. У Compose ці порти підключені до **однієї спільної бази PostgreSQL та одного Redis**.
+
+- API записує завдання та серії і читає результати.
+- Координатори читають Outbox і стан виконання в PostgreSQL, публікують запуски й відновлюють захоплення через Redis.
+- Воркери не мають власного тому даних. Вони читають чергу зі спільного Redis та пишуть стан виконання в спільний PostgreSQL.
 
 ### Автономний Fallback-режим: PostgreSQL FOR UPDATE SKIP LOCKED
 
-Якщо система розгортається в середовищі без Redis, увімкнення `PostgresSchedulerStorage` забезпечує повноцінну автономну роботу кластера на чистому PostgreSQL:
-- Черга завдань обслуговується через таблицю `task_instances` та запити `SELECT ... FOR UPDATE SKIP LOCKED`, що гарантує відсутність взаємних блокувань між паралельними воркерами.
-- Координація лідера здійснюється через таблицю `cluster_leases` з монотонними токенами.
+Для конфігурації лише з `POSTGRES_HOST`, `POSTGRES_JDBC_URL` або `POSTGRES_URL` адаптер `StorageFactory` обирає PostgreSQL як рушій черги. За наявності `REDIS_HOST` рушієм черги стає Redis.
+
+- `PostgresTaskQueue` захоплює готові записи в `task_instances` через `SELECT … FOR UPDATE SKIP LOCKED` і переводить їх у `RUNNING`. При виборі враховуються час та пріоритет.
+- Запуски серії вже доступні в `task_instances` після коміту. Обробка Outbox у цьому режимі підтверджує вже записані запуски.
+- `PostgresLeaseStore` зберігає ліз у `cluster_leases`, а `PostgresWorkerRegistry` — heartbeats у `workers`. DLQ цього адаптера черги зберігається в пам’яті процесу.
 
 ---
 
 ## 4. Моделі даних та сховища (Де що зберігається)
 
-Усі доменні моделі реалізовані мовою Kotlin у модулі [`Models.kt`](file:///Users/tarasgoriachko/projects/private/job-scheduler/scheduler-common/src/main/kotlin/com/tarashor/scheduler/core/model/Models.kt) з підтримкою серіалізації `kotlinx.serialization`.
+Доменні типи визначені у [Models.kt](scheduler-common/src/main/kotlin/com/tarashor/scheduler/core/model/Models.kt) та серіалізуються через `kotlinx.serialization`. Більшість SQL-таблиць зберігає ключі для пошуку, а решту моделі — в полі `json_data`.
 
 ### Діаграма сутностей (Entity Relationship Diagram)
 
+Діаграма показує зв’язки моделей. У PostgreSQL відповідність між записами встановлюється за ідентифікаторами та полями JSON.
+
 ```mermaid
 erDiagram
-    QueueSpec ||--o{ TaskSpec : "1:N містить завдання"
-    TaskSpec ||--|| TaskTarget : "має ціль (HTTP/Shell)"
-    QueueSpec ||--|| RateLimits : "налаштування лімітів"
-    QueueSpec ||--|| RetryConfig : "політика повторів"
-    
-    JobSpec ||--o{ JobRun : "1:N запуски"
-    JobRun ||--o{ JobExecution : "1:N виконання"
-    JobExecution ||--o| DeadLetterEntry : "помилки > maxRetries"
-    
-    WorkerInfo ||--o{ JobExecution : "виконує прямо зараз"
-    LeaderLease ||--|| Coordinator : "лідерство кластера"
-    OutboxEvent ||--|| JobExecution : "транзакційна доставка"
+    QUEUE_SPEC ||--o{ TASK_SPEC : "логічна черга"
+    TASK_SERIES o|--|{ TASK_SPEC : "запуски серії"
+    TASK_SPEC ||--|| TASK_TARGET : "HTTP, Shell або симуляція"
+    TASK_SPEC ||--o| TASK_INSTANCE : "стан виконання"
+    TASK_INSTANCE ||--o| OUTBOX_EVENT : "доставка запуску серії"
+    TASK_INSTANCE ||--o{ DEAD_LETTER_ENTRY : "помилки після спроб"
+    WORKER_INFO o|--o{ TASK_INSTANCE : "призначений воркер"
+
+    TASK_SERIES {
+        string seriesId
+        list runs
+    }
+    TASK_SPEC {
+        string taskId
+        string queueId
+        string seriesId
+        long scheduleTimeEpochMs
+        enum priority
+    }
+    TASK_INSTANCE {
+        string executionId
+        string assignedWorkerId
+        long scheduledAtEpochMs
+        enum status
+        int attempt
+        string claimToken
+    }
+    OUTBOX_EVENT {
+        string eventId
+        string aggregateType
+        enum status
+    }
 ```
 
 ---
@@ -291,61 +291,49 @@ erDiagram
 ### Опис доменних моделей коду
 
 #### 1. Моделі Google Cloud Tasks
-* **[`QueueSpec`](file:///Users/tarasgoriachko/projects/private/job-scheduler/scheduler-common/src/main/kotlin/com/tarashor/scheduler/core/model/Models.kt#L302-L308)**: Черга завдань.
-  - `queueId: String` — унікальний ідентифікатор черги (наприклад, `default`, `email-queue`, `billing`).
-  - `state: QueueState` — стан черги: `RUNNING` (активна), `PAUSED` (призупинена), `DISABLED` (вимкнена).
-  - `rateLimits: RateLimits` — налаштування Token Bucket: `maxDispatchesPerSecond` (швидкість), `maxConcurrentDispatches` (паралельність), `maxBurstSize` (ємність бакета).
-  - `retryConfig: RetryConfig` — політика повторів: `maxAttempts` (макс. спроб), `minBackoffMs`, `maxBackoffMs`, `maxDoublings`.
-  - `createdAtEpochMs: Long` — час створення черги.
 
-* **[`TaskSpec`](file:///Users/tarasgoriachko/projects/private/job-scheduler/scheduler-common/src/main/kotlin/com/tarashor/scheduler/core/model/Models.kt#L359-L399)** (або `CloudTask`): Атомарне завдання.
-  - `taskId: String` — унікальний ідентифікатор завдання або клієнтський Idempotency-Key.
-  - `queueId: String` — черга, якій належить це завдання.
-  - `scheduleTimeEpochMs: Long` — запланований час виконання (якщо $\le now$ — запускається негайно).
-  - `target: TaskTarget` — дія виконання:
-    - `TaskTarget.HttpRequest(url, httpMethod, body, headers)` — Push HTTP-вебхук.
-    - `TaskTarget.Shell(command)` — виконання Shell-команди на хості воркера.
-    - `TaskTarget.Simulate(durationMs, shouldFail, message)` — симуляція для тестів навантаження.
-  - `status: TaskStatus` — статус: `SCHEDULED`, `QUEUED`, `RUNNING`, `COMPLETED`, `FAILED`, `CANCELLED`.
-  - `attempt: Int` / `maxAttempts: Int` — поточна спроба та ліміт спроб.
-  - `dispatchedAtEpochMs: Long?` / `completedAtEpochMs: Long?` — часові мітки життєвого циклу.
-  - `responseCode: Int?` / `responseOutput: String?` / `lastError: String?` — результат виконання.
-
-* **[`QueueStats`](file:///Users/tarasgoriachko/projects/private/job-scheduler/scheduler-common/src/main/kotlin/com/tarashor/scheduler/core/model/Models.kt#L311-L320)**: Агрегована статистика черги для моніторингу та UI (`pendingTaskCount`, `runningTaskCount`, `completedTaskCount`, `failedTaskCount`).
+- **`QueueSpec`** — ідентифікатор, стан і метадані логічної черги. `rateLimits` і `retryConfig` доступні у відповідях API.
+- **`TaskSpec`** — ID, логічна черга, опціональний `seriesId`, запланований час, `priority`, ціль, стан і номер спроби. `scheduleTimeEpochMs` задає початковий час, а `scheduledAtEpochMs` відображає час поточної спроби.
+- **`TaskTarget`** — `HttpRequest`, `Shell` або `Simulate`. Для HTTP команда воркера бере метод, тіло й заголовки з цілі. Shell-команда виконується середовищем воркера.
+- **`TaskSeriesRequest`** — `seriesId`, шаблон `task`, кількість запусків `count` та `intervalMs`. **`TaskSeries`** повертає згенеровані запуски.
+- **`QueueStats`** — стан черги й лічильники за станами. Для агрегування сервіс бере до 1000 завдань черги.
 
 #### 2. Моделі черги виконання та історії (Batch/Cron сумісність)
-* **[`JobExecution`](file:///Users/tarasgoriachko/projects/private/job-scheduler/scheduler-common/src/main/kotlin/com/tarashor/scheduler/core/model/Models.kt#L100-L158)** (або `TaskInstance`): Екземпляр завдання в активній черзі виконання (`executionId`, `jobId`, `assignedWorkerId`, `fencingToken`, `lastHeartbeatEpochMs`).
-* **[`JobSpec`](file:///Users/tarasgoriachko/projects/private/job-scheduler/scheduler-common/src/main/kotlin/com/tarashor/scheduler/core/model/Models.kt#L23-L33)**: Визначення періодичного або разового завдання (Cron/Batch) з розкладом `ScheduleSpec` (`Immediate`, `Cron`, `OneOff`).
-* **[`JobRun`](file:///Users/tarasgoriachko/projects/private/job-scheduler/scheduler-common/src/main/kotlin/com/tarashor/scheduler/core/model/Models.kt#L87-L97)**: Журнал конкретного запуску завдання (`runId`, `jobId`, `status`, `triggeredAtEpochMs`, `triggerSource`).
+
+- **`JobExecution`** (також `TaskInstance`) — поточний стан запуску зі спробою, пріоритетом, дією, запланованим часом, значенням `claimToken` та результатом. Для задач REST API `triggerSource` має значення `CLOUD_TASKS`.
+- Клас `PostgresTaskStore` поєднує `cloud_tasks` із відповідним `task_instances` для читання стану, часу старту та результату.
+- **`JobSpec`**, **`ScheduleSpec`** і **`JobRun`** описують історичні записи Cron/Batch. Координатор і поточний REST API працюють із разовими завданнями та серіями повторів.
 
 #### 3. Моделі кластерної координації та надійності
-* **[`WorkerInfo`](file:///Users/tarasgoriachko/projects/private/job-scheduler/scheduler-common/src/main/kotlin/com/tarashor/scheduler/core/model/Models.kt#L172-L184)**: Телеметрія воркера (`workerId`, `capacity`, `currentLoad`, `status: HEALTHY/DEAD`, `activeTaskIds`, `lastHeartbeatEpochMs`).
-* **[`LeaderLease`](file:///Users/tarasgoriachko/projects/private/job-scheduler/scheduler-common/src/main/kotlin/com/tarashor/scheduler/core/model/Models.kt#L187-L192)**: Контракт активного лідера кластера координаторів (`leaderId`, `fencingToken`, `expiresAtEpochMs`).
-* **[`OutboxEvent`](file:///Users/tarasgoriachko/projects/private/job-scheduler/scheduler-common/src/main/kotlin/com/tarashor/scheduler/core/model/Models.kt#L241-L272)**: Транзакційна подія Outbox для гарантії доставки без втрат (`status: PENDING/DISPATCHED`).
-* **[`DeadLetterEntry`](file:///Users/tarasgoriachko/projects/private/job-scheduler/scheduler-common/src/main/kotlin/com/tarashor/scheduler/core/model/Models.kt#L195-L202)**: Запис у черзі помилок DLQ після вичерпання `maxRetries`.
+
+- **`WorkerInfo`** — ID, місткість, завантаження, час останнього heartbeat, стан та активні завдання воркера.
+- **`LeaderLease`** — ID лідера, `fencingToken` та часові мітки лізу.
+- **`OutboxEvent`** — серіалізований запуск і стан доставки. Для серій `aggregateType` має значення `TASK_SERIES_RUN`.
+- **`DeadLetterEntry`** — екземпляр завдання, причина помилки та час переміщення в DLQ.
 
 ---
 
 ### Матриця фізичного зберігання: Де що зберігається
 
-| Доменна модель | Шар координації та черг: Redis 7 ([`RedisStorage.kt`](file:///Users/tarasgoriachko/projects/private/job-scheduler/scheduler-common/src/main/kotlin/com/tarashor/scheduler/storage/RedisStorage.kt)) | Реляційне сховище метаданих: PostgreSQL 16 ([`PostgresStores.kt`](file:///Users/tarasgoriachko/projects/private/job-scheduler/scheduler-common/src/main/kotlin/com/tarashor/scheduler/storage/PostgresStores.kt)) | Dev сховище: SQLite ([`SqliteStores.kt`](file:///Users/tarasgoriachko/projects/private/job-scheduler/scheduler-common/src/main/kotlin/com/tarashor/scheduler/storage/SqliteStores.kt)) | Тестове: In-Memory ([`InMemoryStores.kt`](file:///Users/tarasgoriachko/projects/private/job-scheduler/scheduler-common/src/main/kotlin/com/tarashor/scheduler/storage/InMemoryStores.kt)) | Патерн доступу та індекси |
+| Дані | [Redis 7](scheduler-common/src/main/kotlin/com/tarashor/scheduler/storage/RedisStorage.kt) | [PostgreSQL 16](scheduler-common/src/main/kotlin/com/tarashor/scheduler/storage/PostgresStores.kt) | [SQLite](scheduler-common/src/main/kotlin/com/tarashor/scheduler/storage/SqliteStores.kt) | [In-memory](scheduler-common/src/main/kotlin/com/tarashor/scheduler/storage/InMemoryStores.kt) | Патерн доступу |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| **`TaskInstance` (Черга завдань)** | **Основне: 16 шардованих ZSET** (`scheduler:queue:ready:{0..15}`) | Таблиця **`task_instances`** (Fallback `FOR UPDATE SKIP LOCKED`) | Таблиця **`task_instances`** | **`InMemoryTaskQueue`** (16 шардів із `PriorityQueue`) | $O(\log N)$ за `scheduled_at` через `ZRANGEBYSCORE`. |
-| **`LeaderLease`** | **Основне: Ключ `scheduler:lease:leader`** (`SET NX PX`) | Таблиця **`cluster_leases`** (Fallback) | Таблиця **`cluster_leases`** | `AtomicReference<LeaderLease?>` | Conditional Update за `expires_at` з `fencing_token`. |
-| **`WorkerInfo`** | **Основне: Hash `scheduler:workers`** | Таблиця **`workers`** (Fallback) | Таблиця **`workers`** | `ConcurrentHashMap<String, WorkerInfo>` | `HSET` / `HGETALL` кожні 2 секунди за `worker_id`. |
-| **`DeadLetterEntry`** | **Основне: List / ZSET `scheduler:queue:dlq`** | Таблиця **`dlq_entries`** (Fallback) | Таблиця **`dlq_entries`** | `ConcurrentHashMap<String, DeadLetterEntry>` | Ізоляція отруйних завдань, повтор через `retryDlqEntry`. |
-| **`JobSpec`** | Hash **`scheduler:jobs`** (кеш) | **Основне: Таблиця `jobs`** | Таблиця **`jobs`** | `ConcurrentHashMap<String, JobSpec>` | Читання за `job_id` (PK). |
-| **`QueueSpec`** | — | **Основне: Таблиця `queues`** | Таблиця **`queues`** | `ConcurrentHashMap<String, QueueSpec>` | Точковий CRUD за `queue_id` (PK). |
-| **`TaskSpec`** | — | **Основне: Таблиця `cloud_tasks`** | Таблиця **`cloud_tasks`** | `ConcurrentHashMap<String, TaskSpec>` | Індекс за `(queue_id, status, schedule_time)`. |
-| **`JobRun`** | Hash **`scheduler:runs`** (кеш) | **Основне: Таблиця `job_runs`** | Таблиця **`job_runs`** | `ConcurrentHashMap<String, JobRun>` | Append-only історія запусків, індекс за `triggered_at DESC`. |
-| **`OutboxEvent`** | Hash **`scheduler:outbox`** (кеш) | **Основне: Таблиця `outbox_events`** | Таблиця **`outbox_events`** | `ConcurrentHashMap<String, OutboxEvent>` | Polling `WHERE status = 'PENDING'` з переведенням у `DISPATCHED`. |
+| Готові й захоплені завдання | ZSET та хеші `scheduler:queue:*` | `task_instances` у режимі без Redis | `InMemoryTaskQueue` у конфігурації SQLite | `InMemoryTaskQueue` | Redis Lua за часом і пріоритетом або `FOR UPDATE SKIP LOCKED` у PostgreSQL |
+| `TaskInstance`, стан виконання | `scheduler:instances` у режимі лише Redis | `task_instances` у Compose | `task_instances` | Мапа за ID | Пошук за `instance_id` і читання разом із `cloud_tasks` |
+| `QueueSpec` і `TaskSpec` | Адаптери в пам’яті процесу в режимі лише Redis | `queues` і `cloud_tasks` | `queues` і `cloud_tasks` | Мапи за ID | Точкове читання та список завдань за чергою й станом |
+| `TaskSeries` | Маркери доставки, план зберігається в PostgreSQL у Compose | `cloud_task_series` | Локальний стан сервісу | Локальний стан сервісу | Повторний запит за `seriesId` повертає збережений план |
+| `OutboxEvent` | `scheduler:outbox` в адаптері Redis | `outbox_events` для серій | `outbox_events` | Мапа за ID | Опитування `PENDING`, підтвердження `DISPATCHED` |
+| `LeaderLease` і `WorkerInfo` | `scheduler:lease:leader` і `scheduler:workers` | `cluster_leases` і `workers` у режимі без Redis | Ліз у пам’яті, `workers` у SQLite | Ліз і мапа воркерів | TTL лізу й періодичні heartbeats |
+| `DeadLetterEntry` | Хеш `scheduler:queue:dlq` | Пам’ять процесу `PostgresTaskQueue` | Пам’ять процесу | Мапа за ID | Список і повторний запуск за ID запису |
+| Історичні `JobSpec` і `JobRun` | `scheduler:jobs` і `scheduler:runs` в адаптері Redis | `jobs` і `job_runs` | `jobs` і `job_runs` | Мапи за ID | Доступ через адаптери збереження |
 
 ---
 
 ### SQL DDL Схеми таблиць у PostgreSQL
 
+Таблиці й індекси ініціалізують адаптери в [PostgresStores.kt](scheduler-common/src/main/kotlin/com/tarashor/scheduler/storage/PostgresStores.kt). Таблиці `cluster_leases` і `workers` використовуються як оперативні сховища в режимі без Redis.
+
 ```sql
--- 1. Черги Google Cloud Tasks (Налаштування, рейт-ліміти, стан)
+-- 1. Каталог черг
 CREATE TABLE IF NOT EXISTS queues (
     queue_id VARCHAR(255) PRIMARY KEY,
     state VARCHAR(50) NOT NULL,
@@ -353,7 +341,7 @@ CREATE TABLE IF NOT EXISTS queues (
     created_at BIGINT NOT NULL
 );
 
--- 2. Завдання Google Cloud Tasks (Індексована черга)
+-- 2. Завдання і прийняті серії повторів
 CREATE TABLE IF NOT EXISTS cloud_tasks (
     task_id VARCHAR(255) PRIMARY KEY,
     queue_id VARCHAR(255) NOT NULL,
@@ -362,10 +350,15 @@ CREATE TABLE IF NOT EXISTS cloud_tasks (
     created_at BIGINT NOT NULL,
     json_data TEXT NOT NULL
 );
-CREATE INDEX IF NOT EXISTS idx_cloud_tasks_schedule ON cloud_tasks(queue_id, status, schedule_time);
-CREATE INDEX IF NOT EXISTS idx_cloud_tasks_created ON cloud_tasks(created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_cloud_tasks_queue_sched
+    ON cloud_tasks(queue_id, status, schedule_time ASC);
 
--- 3. Активна черга екземплярів виконання (Для SELECT ... FOR UPDATE SKIP LOCKED)
+CREATE TABLE IF NOT EXISTS cloud_task_series (
+    series_id VARCHAR(64) PRIMARY KEY,
+    json_data TEXT NOT NULL
+);
+
+-- 3. Стан виконання та черга у режимі без Redis
 CREATE TABLE IF NOT EXISTS task_instances (
     instance_id VARCHAR(255) PRIMARY KEY,
     run_id VARCHAR(255) NOT NULL,
@@ -375,18 +368,19 @@ CREATE TABLE IF NOT EXISTS task_instances (
     scheduled_at BIGINT NOT NULL,
     json_data TEXT NOT NULL
 );
-CREATE INDEX IF NOT EXISTS idx_task_instances_poll ON task_instances(status, scheduled_at);
+CREATE INDEX IF NOT EXISTS idx_task_instances_run_id ON task_instances(run_id);
+CREATE INDEX IF NOT EXISTS idx_task_instances_status ON task_instances(status);
 
--- 4. Розподілений лізинг лідера координаторів із Fencing Tokens
+-- 4. Ліз координатора у режимі без Redis
 CREATE TABLE IF NOT EXISTS cluster_leases (
-    lease_key VARCHAR(255) PRIMARY KEY,
+    lease_name VARCHAR(255) PRIMARY KEY,
     leader_id VARCHAR(255) NOT NULL,
     fencing_token BIGINT NOT NULL,
     acquired_at BIGINT NOT NULL,
     expires_at BIGINT NOT NULL
 );
 
--- 5. Реєстр воркерів та Heartbeats
+-- 5. Реєстр воркерів у режимі без Redis
 CREATE TABLE IF NOT EXISTS workers (
     worker_id VARCHAR(255) PRIMARY KEY,
     status VARCHAR(50) NOT NULL,
@@ -394,25 +388,27 @@ CREATE TABLE IF NOT EXISTS workers (
     json_data TEXT NOT NULL
 );
 
--- 6. Транзакційний Outbox
+-- 6. Транзакційний Outbox, тип події міститься в json_data
 CREATE TABLE IF NOT EXISTS outbox_events (
     event_id VARCHAR(255) PRIMARY KEY,
-    aggregate_type VARCHAR(255) NOT NULL,
     aggregate_id VARCHAR(255) NOT NULL,
     status VARCHAR(50) NOT NULL,
     created_at BIGINT NOT NULL,
     dispatched_at BIGINT,
     json_data TEXT NOT NULL
 );
-CREATE INDEX IF NOT EXISTS idx_outbox_events_status ON outbox_events(status, created_at ASC);
+CREATE INDEX IF NOT EXISTS idx_outbox_events_status
+    ON outbox_events(status, created_at ASC);
 
--- 7. Специфікації завдань (JobSpec) та історія запусків (JobRun)
+-- 7. Історичні записи JobSpec і JobRun
 CREATE TABLE IF NOT EXISTS jobs (
     job_id VARCHAR(255) PRIMARY KEY,
     name VARCHAR(255) NOT NULL,
     json_data TEXT NOT NULL,
     created_at BIGINT NOT NULL
 );
+CREATE INDEX IF NOT EXISTS idx_jobs_created_at ON jobs(created_at DESC);
+
 CREATE TABLE IF NOT EXISTS job_runs (
     run_id VARCHAR(255) PRIMARY KEY,
     job_id VARCHAR(255) NOT NULL,
@@ -420,7 +416,8 @@ CREATE TABLE IF NOT EXISTS job_runs (
     triggered_at BIGINT NOT NULL,
     json_data TEXT NOT NULL
 );
-CREATE INDEX IF NOT EXISTS idx_job_runs_triggered ON job_runs(triggered_at DESC);
+CREATE INDEX IF NOT EXISTS idx_job_runs_job_id ON job_runs(job_id);
+CREATE INDEX IF NOT EXISTS idx_job_runs_triggered_at ON job_runs(triggered_at DESC);
 ```
 
 ---
@@ -431,243 +428,225 @@ CREATE INDEX IF NOT EXISTS idx_job_runs_triggered ON job_runs(triggered_at DESC)
 
 | Вимога | Тип | Реалізація в системі |
 | :--- | :--- | :--- |
-| **Планування затримок** | Functional | Завдання із довільним `scheduleTimeEpochMs` (секунди, години, дні). |
-| **Push HTTP Диспетчеризація** | Functional | Автоматичний виклик вебхуків цільових мікросервісів. |
-| **Керування чергами** | Functional | Pause, Resume, Purge, налаштування рейт-лімітів у реальному часі. |
-| **Дедуплікація** | Functional | Ідемпотентність за клієнтським `taskId`. |
-| **Масштабованість (10k QPS)** | Non-Functional | Горизонтальне масштабування воркерів та `SKIP LOCKED` партиціювання. |
-| **Висока доступність (HA)** | Non-Functional | Автоматичний лідерський failover з Fencing Tokens. |
-| **At-Least-Once Гарантія** | Non-Functional | Атомарне фіксування в PostgreSQL, автоматичні retry з джитером. |
+| **Разовий, відкладений і повторний запуск** | Functional | `POST /api/tasks` і `POST /api/tasks/series`. Серія містить від 1 до 100 запусків із фіксованим інтервалом. |
+| **Пріоритет і вибір черги** | Functional | Клієнт передає `URGENT`, `NORMAL` або `BULK`. Планувальник визначає внутрішню чергу. |
+| **Виконання дій** | Functional | HTTP-запит, локальна Shell-команда або симуляція. |
+| **Керування завданнями й чергами** | Functional | Перегляд стану, `Run Now`, видалення, операції каталогу черг і повтор із DLQ. |
+| **Дедуплікація** | Functional | Активне завдання з тим самим `taskId` повертається повторно. Для серії `seriesId` ідентифікує збережений план. |
+| **Точність старту (±2 с)** | Non-Functional | Фактичний старт дії має бути в межах ±2 с від розкладу за наявності відповідного вільного слота. |
+| **Масштабованість** | Non-Functional | Окреме масштабування реплік API та воркерів, місткість задається слотами. |
+| **Відновлення й надійність** | Non-Functional | Лізи захоплень, heartbeats, повтори з backoff і транзакційне збереження серій. Повторне виконання дії можливе. |
+| **Спостережуваність** | Non-Functional | Стан завдань, черги, воркерів і DLQ доступний через API та веб-панель. |
 
 ### Оцінка пропускної здатності та масштаб (10k QPS)
 
-* **Частота виконання**: $10{,}000\text{ завдань/сек}$ (пік: $25{,}000\text{ QPS}$).
-* **Добовий обсяг**: $10{,}000 \times 86{,}400 \approx \mathbf{864\text{ млн завдань/добу}}$.
-* **Мережевий трафік**: $10{,}000 \times 1\text{ КБ} = \mathbf{10\text{ МБ/сек}}$ ($80\text{ Мбіт/сек}$).
-* **PostgreSQL Оптимізація**: Індекс за складеним ключем `(queue_id, status, schedule_time)` забезпечує час індексного сканування `< 0.8ms` навіть при мільйонах записів у черзі.
+**10 000 завдань/с** — сценарій для оцінки навантаження. Підтверджена пропускна здатність залежить від часу виконання, кількості слотів, розподілу пріоритетів і пропускної здатності Redis та PostgreSQL.
+
+- За сталої частоти 10 000 завдань/с це близько 864 млн завдань за добу.
+- За умовного розміру payload 1 КБ це близько 10 МБ/с вхідних даних, без урахування відповідей і записів у сховища.
+- Під час вимірювання навантаження окремо відстежуйте частоту прийому, частоту завершення і відхилення фактичного старту від розкладу. Тест точності в репозиторії перевіряє часовий допуск, а 10 000 завдань/с залишається розрахунковим сценарієм.
 
 ---
 
 ### Збої воркерів: Сценарій 1 (до виконання) та Сценарій 2 (після виконання, до ACK)
 
-Розподілена система зобов'язана передбачати збої воркерів у будь-якій фазі виконання життєвого циклу завдання:
+Захоплення завдання, запис результату та ACK відбуваються на різних етапах. Межа збою визначає, чи могла зовнішня дія вже відбутися.
 
 #### Сценарій 1: Воркер впав ДО або ПІД ЧАС виконання операції
-1. **Що відбувається**: Воркер забрав завдання з черги Redis, перевів його в стан `status = RUNNING`, закріпив у своєму списку `activeTaskIds` та розпочав HTTP-виклик до цільового сервісу. У цей момент процес воркера зазнає аварійного завершення (OOM Killer, апаратний збій контейнера або втрата зв'язку). Цільовий сервіс або взагалі не отримав запит, або обірвав з'єднання.
-2. **Механізм виявлення**: Воркер перестає надсилати періодичні Heartbeat-повідомлення (інтервал: 2 секунди) у Redis Hash `scheduler:workers`.
-3. **Автоматичне відновлення (Reconciliation)**:
-   - Активний координатор через фоновий сервіс `WorkerReconciliationService` кожні 2 секунди перевіряє часові мітки воркерів.
-   - Якщо з моменту останнього серцебиття минуло понад 6 секунд (`heartbeatTimeoutMs`), статус воркера позначається як `DEAD`.
-   - Усі незавершені завдання із `activeTaskIds` впалого воркера автоматично вилучаються, лічильник спроб збільшується (`attempt = attempt + 1`), і завдання повертається назад у 16-шардовану чергу Redis `scheduler:queue:ready:{shard}`.
-   - Інший активний воркер підхоплює завдання через Pull-чергу та доводить його до завершення.
+
+1. Після захоплення завдання Redis зберігає payload, токен і строк лізу. На початку спроби воркер записує `RUNNING` і власний ID до PostgreSQL.
+2. Якщо зареєстрований воркер зі статусом `HEALTHY` припиняє heartbeats, `WorkerReconciliationService` позначає його `DEAD` після 8 секунд. Сервіс знаходить активні записи, закріплені за цим ID, підтверджує старе захоплення за токеном і планує повтор із backoff або DLQ.
+3. Окремий reaper повертає завдання з простроченим Redis-захопленням у стан готовності, зокрема коли воркер зник до запису `RUNNING`. Строк лізу Redis становить 60 секунд від захоплення.
 
 #### Сценарій 2: Воркер ВИКОНАВ операцію, але впав ДО відправлення ACK (Two Generals' Problem)
-1. **Що відбувається**: Воркер надіслав HTTP-запит до цільового сервісу, сервіс успішно виконав дію (наприклад, списав кошти з балансу) і повернув `HTTP 200 OK`. Проте, до того як воркер встиг відправити `status = COMPLETED` у чергу або зберегти результат у базу даних, воркер аварійно впав.
-2. **Дилема**: Оскільки черга не отримала фінального підтвердження (ACK), координатор за таймаутом знову вважає завдання незавершеним і повторно направляє його на виконання іншому воркеру.
-3. **Загроза**: Без додаткового захисту виникає **подвійне списання або повторне виконання дії**.
+
+1. Цільовий сервіс може успішно виконати дію до того, як воркер збереже результат і підтвердить захоплення.
+2. Відновлення простроченого захоплення може повторно поставити цей запуск у чергу.
+3. Для дій із зовнішніми наслідками цільовий сервіс має дедуплікувати повторні запити. Так зберігається одна бізнес-операція навіть після кількох спроб.
 
 ---
 
 ### Чому неможливий мережевий Exactly-Once та як реалізовано Effectively Exactly-Once
 
-Згідно з теорією розподілених систем (теорема FLP та Проблема двох генералів), **абсолютний мережевий Exactly-Once у ненадійній мережі є математично неможливим**, оскільки відправник ніколи не може на 100% відрізнити падіння мережі від падіння самого одержувача.
-
-Тому наша система реалізує індустріальний стандарт:
-$$\mathbf{Effectively\ Exactly\text{-}Once} = \mathbf{At\text{-}Least\text{-}Once\ Delivery} + \mathbf{Idempotent\ Processing}$$
+Після розриву HTTP-з’єднання воркер може знати лише те, що підтвердження не надійшло. Цільовий сервіс міг уже прийняти й виконати дію. Тому ідемпотентність подання та ідемпотентність бізнес-дії — окремі властивості.
 
 #### Реалізація ідемпотентності в коді:
-1. **Детермінований ідентифікатор**: Кожен екземпляр завдання має унікальний `taskInstanceId` або клієнтський `taskId` (Idempotency Key).
-2. **Заголовок `Idempotency-Key`**: При відправці HTTP-вебхука цільовому мікросервісу воркер передає HTTP-заголовок:
-   ```http
-   POST /v1/billing/charges HTTP/1.1
-   Host: billing-service
-   Idempotency-Key: task-instance-b892a-attempt-1
-   Content-Type: application/json
-   ```
-3. **Ідемпотентний контракт споживача**:
-   - Цільовий сервіс зберігає `Idempotency-Key` у своїй БД в межах транзакції.
-   - Якщо у разі ретраю надходить повторний запит із тим самим ключем, цільовий сервіс не виконує операцію вдруге, а повертає раніше збережену відповідь `200 OK`.
+
+1. **Разове подання.** Для активного завдання повторний `taskId` повертає наявний запис. Після завершення цей ID можна використати знову.
+2. **Серія.** Повторний `seriesId` повертає початковий план із тими самими ID запусків. Маркери `scheduler:queue:series-dispatches` дедуплікують повторну публікацію початкових подій Outbox у Redis.
+3. **Зовнішній HTTP-запит.** Воркер передає заголовки з `task.target.headers`. Для дедуплікації бізнес-дії передайте стабільний ключ для кожного незалежного запуску, а на цільовому сервісі обробляйте повтори цього ключа. Для серії всі запуски успадковують заголовки шаблону, тому ключ окремого запуску потрібно узгоджувати з одержувачем.
+
+```http
+Idempotency-Key: report-preview-20261213-1
+```
 
 ---
 
 ### Захист від Split-Brain через Fencing Tokens
 
-Кожен лідерський ліз супроводжується монотонно зростаючим токеном:
-$$E_{k+1} = E_k + 1$$
-Будь-яка операція координатора звіряється з токеном у базі. Застарілі лідери, що прокинулися після довгої GC-паузи, миттєво відхиляються базою даних.
+Ліз координатора має `fencingToken`, який входить до стану лідерства. Адаптер перевіряє ID власника й токен під час подовження та звільнення лізу. У Redis така перевірка й оновлення виконуються окремими командами.
+
+У Compose обидва координатори можуть обробляти Outbox і відновлювати завдання. Дедуплікацію первинної публікації серій забезпечує маркер у Redis, а підтвердження захоплення перевіряє окремий `claimToken`. Перевірка лідерського токена обмежена операціями з лізом координатора. API стану кластера показує токен поточного лізу.
 
 ---
 
 ### Детальне архітектурне обґрунтування: Чому обрано Redis/Postgres замість Kafka
 
-Типове запитання на System Design інтерв'ю:  
-> **«Чому для черги планувальника та координації обрано Redis/PostgreSQL, а не Apache Kafka?»**
-
-Хоча Kafka є неперевершеним інструментом для потокового оброблення подій (Event Streaming), її використання як **черги планувальника завдань** призводить до фундаментальних архітектурних протиріч:
+Планувальник вибирає готові завдання за часом і пріоритетом, зберігає стан кожного запуску й дозволяє окремий повтор після помилки. Redis реалізує оперативну чергу, а PostgreSQL зберігає задачі, стан і транзакційні серії.
 
 #### Порівняльна матриця можливостей
 
-| Характеристика | Redis (`ZSET`) / PostgreSQL (`SKIP LOCKED`) | Apache Kafka | Переможець для планувальника |
-| :--- | :--- | :--- | :---: |
-| **Планування на довільний час у майбутньому** | **Нативно ($O(\log N)$)** через `ZSET` або `WHERE schedule_time <= NOW()`. | **Не підтримується нативно**. Kafka є строго послідовним логом (append-only) і не може сортувати повідомлення за часом. | 🏆 **Redis / Postgres** |
-| **Вибірковий ACK та ізольовані повтори (Retries)** | **Підтримується**. Помилка одного завдання не блокує інші паралельні завдання. | **Проблема Head-of-Line Blocking**. Зміщення (Offsets) комітяться послідовно. Неможливо відкласти повідомлення 42, підтвердивши 43. | 🏆 **Redis / Postgres** |
-| **Пріоритетні черги** | **Нативно**. Завдання сортуються за вагою або часом. | **Немає пріоритету всередині партиції**. Усі повідомлення строго FIFO. Потрібні окремі топіки під кожен рівень. | 🏆 **Redis / Postgres** |
-| **Розподілені блокування та вибори лідера** | **Нативно та атомарно** (`SET lock NX PX` або `cluster_leases`). | **Не підтримується**. Kafka не надає API для координації та лізингових блокувань. | 🏆 **Redis / Postgres** |
-| **Динамічне масштабування воркерів** | **Динамічно**. Будь-яка кількість воркерів ($N$) паралельно витягує завдання. | **Обмежено партиціями**. Кількість активних консьюмерів у групі $\le \text{partitions}$. | 🏆 **Redis / Postgres** |
-| **Пропускна здатність** | Висока ($10\text{k} - 100\text{k}$ оп/сек). | **Колосальна ($1\text{M}+$ подій/сек)** завдяки послідовному запису на диск та OS Page Cache. | 🏆 **Kafka** |
-| **Складність супроводу** | **Мінімальна**. Один сервіс бази або in-memory сховище. | **Висока**. Потребує кворуму KRaft/ZooKeeper, балансування партицій, тюнінгу консьюмер-груп. | 🏆 **Redis / Postgres** |
+| Характеристика | Redis ZSET і PostgreSQL у проєкті | Як це співвідноситься з журналом Kafka | Вибір у репозиторії |
+| :--- | :--- | :--- | :--- |
+| **Старт за розкладом** | Відбір за часом старту зі ZSET або `scheduled_at` з SQL. | Час доступності завдання потребує окремої логіки планування поверх журналу. | Redis ZSET або PostgreSQL |
+| **Підтвердження й повтор** | Підтвердження конкретного захоплення, окремі повтори та DLQ. | Позиція споживача в партиції та стан виконання окремого завдання моделюються окремо. | Лізи завдань |
+| **Пріоритети** | Внутрішні групи `URGENT`, `NORMAL`, `BULK` і порядок їхнього перегляду. | Пріоритет потребує окремої організації потоків та політики споживання. | Вибір усередині планувальника |
+| **Стан і відновлення** | Стан завдання у PostgreSQL, серії з Outbox, захоплення та heartbeats у Redis. | Журнал може зберігати події, а поточний стан визначає прикладний шар. | Redis + PostgreSQL |
 
 #### Продакшн-патерн: Гібридна архітектура
-У високонавантажених системах (Uber Cadence, Temporal, Netflix Conductor) обидва інструменти працюють у синергії:
+
+Гібридний шлях реалізовано через PostgreSQL і Redis. Разові запити API публікує безпосередньо, а серії проходять через транзакційний Outbox.
 
 ```mermaid
 flowchart TD
-    Client["Клієнтські мікросервіси"] -->|"1. Масовий потік бізнес-подій<br/>(100k+ подій/сек)"| KafkaIngest["Apache Kafka<br/>(Вхідний буфер подій)"]
-    
-    KafkaIngest -->|"2. Читання подій"| SchedulerCoord["Scheduler Coordinator Под"]
-    
-    subgraph Scheduler Engine [Ядро планувальника: Redis / PostgreSQL]
-        SchedulerCoord -->|"3. Планування затримок та<br/>подовження лідерського лізу"| Redis["Redis 7 / PostgreSQL<br/>• ZSET черга затримок / SKIP LOCKED<br/>• Атомарні лізи (SET NX / cluster_leases)<br/>• Активний стан черг"]
-        Redis -->|"4. Витягування готових завдань"| Workers["Воркер-поди"]
-    end
-    
-    Workers -->|"5. Публікація аудит-журналу та результатів"| KafkaAudit["Apache Kafka<br/>(Журнал аудиту запусків)"]
-    KafkaAudit --> Lake["Data Lake / Аналітика"]
+    Client["Клієнт"] --> API["scheduler-api"]
+    API -->|"Разове завдання · стан"| PG[("PostgreSQL")]
+    API -->|"Разове завдання · постановка"| Queue[("Redis · пріоритетні ZSET")]
+    API -->|"Серія · одна транзакція"| Outbox["PostgreSQL · серія, запуски та Outbox"]
+    Outbox -->|"PENDING"| Coord["Диспетчери координаторів"]
+    Coord -->|"Публікація з маркером доставки"| Queue
+    Coord -->|"DISPATCHED"| Outbox
+    Queue -->|"Захоплення готового завдання"| Worker["Воркер"]
+    Worker -->|"Поточний стан і результат"| PG
+    Worker -->|"ACK, повтор або DLQ"| Queue
 ```
-
-- **Kafka на вході**: Поглинає величезні сплески вхідних подій з високою швидкістю.
-- **Redis / Postgres у центрі**: Забезпечує роботу рушія завдань — точність затримки, паралельний розподіл завдань та арбітраж лідера.
-- **Kafka на виході**: Зберігає повний незмінний аудит усіх запусків для аналітики та довгострокового збереження.
 
 ---
 
 ### Канонічна архітектура «Database-per-Microservice» для High-Load (10k QPS)
 
-У канонічній системі застосовується патерн **Database-per-Microservice**, де кожен сервіс володіє ізольованим сховищем, оптимізованим під його специфічний патерн доступу (Access Pattern):
+Розмежування відповідальності в коді реалізовано через окремі порти, адаптери й пули з’єднань. Сервіси Compose спільно використовують одну PostgreSQL і один Redis. Пропускна здатність 10 000 QPS — орієнтир для навантажувальної перевірки цієї топології.
 
 #### Архітектурна топологія ізольованих сховищ
 
 ```mermaid
-flowchart TD
-    subgraph ClientLayer ["Клієнти / Зовнішні бізнес-сервіси"]
-        Client["Клієнтські мікросервіси"]
+flowchart LR
+    API["API · ApiPostgresPool"]
+    Coord["Координатори · CoordinatorPostgresPool"]
+    Worker["Воркери · WorkerRunHistoryPool"]
+
+    subgraph SharedPG["Спільний PostgreSQL 16"]
+        Tasks["queues · cloud_tasks · cloud_task_series"]
+        History["task_instances"]
+        Events["outbox_events"]
     end
 
-    Client -->|"HTTP POST /api/jobs"| API["1. scheduler-api"]
-
-    subgraph APIDomain ["Домен метаданих (scheduler-api)"]
-        API -->|"CRUD конфігурацій"| APIDB[("Persistent Metadata DB<br/>PostgreSQL / CockroachDB<br/>• Специфікації завдань (JobSpec)<br/>• Виконувані дії (JobAction)<br/>• Cron-розклади та політики")]
-        API -->|"Transactional Outbox"| OutboxTable["Таблиця outbox_events"]
+    subgraph SharedRedis["Спільний Redis 7"]
+        Ready["ZSET готових завдань<br/>payloads, processing, DLQ"]
+        Registry["Реєстр воркерів і ліз координатора"]
     end
 
-    OutboxTable -->|"CDC / Debezium"| EventBus[("Event Bus<br/>Apache Kafka / NATS")]
+    API <-->|"Каталог і серії"| Tasks
+    API -->|"Створення стану й читання результатів"| History
+    API -->|"Транзакція серії"| Events
+    API <-->|"Разові завдання й операції DLQ"| Ready
+    API -->|"Читання стану кластера"| Registry
 
-    subgraph CoordDomain ["Домен черги та лідерства (scheduler-coordinator)"]
-        EventBus -->|"Event: JobScheduled"| Coord["2. scheduler-coordinator"]
-        Coord <-->|"Шардована черга затримок & Лізи"| RedisCluster[("Redis Cluster / PostgreSQL<br/>• ZSET черги (64 шарди)<br/>• Лідерські лізи (SET NX PX)<br/>• Heartbeats активних воркерів")]
-    end
+    Coord <-->|"Опитування та підтвердження"| Events
+    Coord <-->|"Відновлення завдань"| History
+    Coord <-->|"Доставка та повернення захоплень"| Ready
+    Coord <-->|"Heartbeats та лідерський ліз"| Registry
 
-    subgraph WorkerPoolDomain ["Домен виконання (scheduler-worker)"]
-        RedisCluster -->|"ZPOPMIN (Pull готових завдань)"| W1["Worker Pod Alpha<br/>(Stateless: БЕЗ БД)"]
-        RedisCluster -->|"ZPOPMIN (Pull готових завдань)"| W2["Worker Pod Beta<br/>(Stateless: БЕЗ БД)"]
-    end
-
-    W1 -.->|"HTTP POST / Webhook"| Target["Цільові мікросервіси"]
-    W2 -.->|"HTTP POST / Webhook"| Target
-
-    W1 -->|"Event: TaskExecuted"| EventBus
-    W2 -->|"Event: TaskExecuted"| EventBus
-
-    subgraph AuditDomain ["Домен історії та аналітики"]
-        EventBus --> HistorySvc["3. scheduler-history Consumer"]
-        HistorySvc --> AnalyticsDB[("Time-Series / Cold Storage<br/>ClickHouse / ScyllaDB / S3<br/>• 26 ТБ журналу запусків / 30 днів<br/>• Метрики SLA та затримок<br/>• Повні логи та трасування помилок")]
-    end
-
-    HistorySvc -.->|"Метрики виконання"| Coord
+    Worker <-->|"Захоплення, ACK, повтори"| Ready
+    Worker -->|"Heartbeats"| Registry
+    Worker -->|"Старт і результат"| History
 ```
 
 #### Декомпозиція та моделі даних за мікросервісами:
 
-| Мікросервіс | Обране сховище даних | Модель та патерн доступу | Життєвий цикл даних |
+| Мікросервіс | Сховище в Compose | Модель та патерн доступу | Життєвий цикл даних |
 | :--- | :--- | :--- | :--- |
-| **`scheduler-api`** | **PostgreSQL** / **CockroachDB** | **ACID / Relational**: Збереження конфігурацій завдань (`JobSpec`), виконуваних дій (`JobAction`), Cron-розкладів, прав доступу (RBAC). Низький QPS, висока надійність. | Довгостроковий (роки), дискове збереження, регулярні бекапи. |
-| **`scheduler-coordinator`** | **PostgreSQL 16** / **Redis Cluster** | **SKIP LOCKED або In-Memory SkipList**: Шардовані черги затримок (`ZSET`), лізингові блокування лідера (`cluster_leases`), heartbeat-хеші. $O(\log N)$ затримки. | Тимчасовий (хвилини/години). Дані видаляються з черги відразу після забору воркером. |
-| **`scheduler-worker`** | **Stateless (БЕЗ власної БД)** | **No DB**: Воркери повністю позбавлені прямого доступу до баз даних. Отримують лише `TaskExecutionPayload` (URL, параметри, таймаут, `Idempotency-Key`) і публікують події статусу. | Відсутній (повна незалежність від сховищ). |
-| **`scheduler-history`** | **ClickHouse** / **ScyllaDB / S3** | **Append-Only Time-Series**: Журнал запусків `job_runs` та `task_executions`. Високошвидкісний паралельний запис ($10{,}000$ подій/сек), компресія у 5–10 разів, швидкі аналітичні агрегації по SLA. | Середньо- та довгостроковий (30 днів у гарячій БД $\approx 26\text{ ТБ}$, далі вивантаження в S3 Iceberg). |
+| **`scheduler-api`** | PostgreSQL + Redis | Запис і читання каталогу, створення серій та подій Outbox, надсилання разових завдань у Redis. | PostgreSQL зберігає завдання та серії, а Redis — доставку й поточну чергу. |
+| **`scheduler-coordinator`** | PostgreSQL + Redis | Опитування Outbox, перевірка heartbeats та строків захоплення, відновлення виконань. | Події переходять у `DISPATCHED`, прострочені захоплення повертаються в чергу. |
+| **`scheduler-worker`** | Redis + PostgreSQL | Читання готових завдань, запис стану спроби, ACK і heartbeats. | Redis прибирає активне захоплення після ACK. PostgreSQL зберігає поточний стан і результат. |
 
 ---
 
 ### Шардована відкладена черга (16 Shards) для ліквідації ботлнеку Redis
 
-У високонавантажених системах ($10{,}000\text{ QPS}$) збереження всіх відкладених завдань в одному ключі `scheduler:queue:ready` (Redis Sorted Set) створює критичний **Single-Thread Bottleneck**:
-- Операції `ZADD` та `ZPOPMIN` на великому ZSET мають складність $O(\log N)$ і блокують єдиний потік виконання інстансу Redis.
-- Велика кількість паралельних воркерів створює екстремальну конкуренцію (Lock / Thread Contention) за один спільний ключ.
+Шардування розподіляє `NORMAL` між 16 меншими множинами. У Compose всі ключі обслуговує один Redis, тому кількість шардів не є множником пропускної здатності сервера.
 
 #### Рішення: Striped Sharded TaskQueue
-Черга шардується за формулою детермінованого хешування:
-$$\text{shardIndex} = |\text{hash}(\text{taskInstanceId})| \pmod{16}$$
-- Кожне завдання потрапляє в один із 16 незалежних ZSET-ключів: `scheduler:queue:ready:{0..15}`.
-- Завдяки 16 шардам навантаження на ZSET падає з $10{,}000\text{ QPS}$ до $\approx 625\text{ QPS}$ на шард, що усуває блокування та дозволяє горизонтальне партиціювання кластера Redis.
-- Воркери опитують шарди з використанням **Round-Robin** та атомарного лічильника, запобігаючи перекосу навантаження (Skew).
+
+- Індекс для `NORMAL` визначає `(hashCode(taskInstanceId) and 0x7FFFFFFF) % 16`. Для `URGENT` та `BULK` є по одній множині на пріоритет.
+- Lua-код переглядає відповідні ZSET і захоплює одне готове завдання за один мережевий запит.
+- Шарди `NORMAL` переглядаються з обертанням початкової позиції. Їхні ідентифікатори завдань посилаються на payload у спільному хеші.
 
 ---
 
-### Worker-Side Hashed Timing Wheel (< 50ms точність)
+### Точність старту завдань
 
-Для завдань, що вимагають високої точності старту, воркери використовують алгоритм George Varghese & Anthony Lauck:
-- Круговий буфер на **512 слотів** із тіком **20 мс** ($512 \times 20\text{мс} = 10.24\text{ секунди}$ на повний оберт).
-- Швидке $O(1)$ розміщення через бітову маску:
-  $$\text{slotIndex} = \left(\text{currentTick} + \frac{\text{delayMs}}{\text{tickDurationMs}}\right) \ \& \ (512 - 1)$$
-- Підтримка багатообертових затримок (`roundsRemaining`): якщо затримка перевищує повний цикл колеса, завдання очікує відповідну кількість обертів.
-- **Точність виконання**: Завдяки локальному тіку в 20мс середня похибка старту завдання становить **$< 30-50\text{ мс}$**, що у 40–60 разів перевищує вимогу SLA ($< 2000\text{ мс}$).
+NFR точності вимагає, щоб дія починалася у межах **±2 секунд** від запланованого часу за наявності відповідного вільного слота. Наприклад, для `10:02:00` допустиме вікно від `10:01:58` до `10:02:02` включно.
+
+Воркери забирають завдання після настання запланованого часу. Майбутні запуски залишаються в черзі, тому вільні слоти доступні для готових завдань. Redis-черга повторює порожні опитування приблизно через 100 мс. Координатор перевіряє нові події серій приблизно раз на 500 мс.
+
+[ScheduledTaskPrecisionTest](scheduler-worker/src/test/kotlin/com/tarashor/scheduler/worker/ScheduledTaskPrecisionTest.kt) вимірює початок дії для всіх пріоритетів і перевіряє, що пізніший запуск не затримує завдання, додане з ближчим часом старту.
 
 ---
 
 ### Гарантія At-Least-Once через Transactional Outbox Pattern
 
 #### Проблема: Dual-Write Vulnerability
-Якщо сервіс спочатку зберігає запуск у БД, а потім відправляє завдання в чергу:
-- Збій мережі або падіння вузла між цими діями призводить до **втрати завдання**.
+
+Після коміту метаданих мережевий збій може завадити публікації в Redis. Якщо збій станеться після публікації, але до її підтвердження, диспетчер може повторити запит.
 
 #### Рішення: Транзакційний Outbox
-1. **Атомарний запис події**:
-   При створенні запуску чи переході кроку подія `OutboxEvent(eventId, aggregateId, taskInstance, PENDING)` зберігається в тій самій транзакції, що й стан сутності (`outbox_events` таблиця в PostgreSQL/SQLite, або Redis Hash).
-2. **Фоновий диспетчер `TransactionalOutboxDispatcher`**:
-   - Безперервно вибирає події зі статусом `PENDING`.
-   - Публікує завдання у шардовану чергу `TaskQueue`.
-   - Тільки після успішної доставки оновлює статус події на `DISPATCHED`.
+
+1. PostgreSQL атомарно зберігає серію, її запуски та очікувані події `TASK_SERIES_RUN`.
+2. Диспетчери координаторів читають події, додають запуск і маркер доставки однією операцією Lua та підтверджують публікацію в PostgreSQL.
+3. Збережена подія підтримує відновлення публікації між комітом і підтвердженням. Після підтвердження доставка залежить від збереження стану черги в Redis, а відновлення захопленого завдання — від лізу й політики повторів.
 
 ---
 
 ## 6. Багатомодульна структура кодової бази
 
-```
+```text
 job-scheduler/
-├── scheduler-common/                     # [Domain Models, Storage Ports & PostgreSQL Adapters]
-│   ├── src/main/kotlin/com/tarashor/scheduler/
-│   │   ├── core/model/Models.kt          # QueueSpec, TaskSpec, RateLimits, RetryConfig, TaskTarget
-│   │   ├── core/ratelimit/
-│   │   │   └── QueueRateLimiter.kt       # TokenBucket алгоритм та Concurrency Semaphore Registry
-│   │   ├── service/CloudTaskService.kt   # Clean Architecture Use Cases для Google Cloud Tasks
-│   │   ├── storage/
-│   │   │   ├── QueueStore.kt             # Порт збереження черг
-│   │   │   ├── TaskStore.kt              # Порт збереження завдань
-│   │   │   ├── PostgresStores.kt         # PostgreSQL: PostgresQueueStore, PostgresTaskStore, PostgresLeaseStore
-│   │   │   └── StorageFactory.kt         # Фабрика standalone сховищ (PostgreSQL за замовчуванням)
-├── scheduler-coordinator/                # [Leader Election, Scheduling & Push Dispatcher]
-│   ├── src/main/kotlin/com/tarashor/scheduler/
-│   │   └── coordinator/service/
-│   │       └── QueueDispatchService.kt   # Push HTTP Dispatcher з підтримкою Rate Limiting
-├── scheduler-api/                        # [REST Gateway & Interactive Web Dashboard]
-│   ├── src/main/kotlin/com/tarashor/scheduler/
-│   │   ├── api/CloudTaskController.kt    # Google Cloud Tasks REST API + Mock Webhook Target
-│   │   └── api/ApiController.kt          # Зворотна сумісність для Batch/Cron джоб
-│   └── src/main/resources/static/
-│       └── index.html                    # Сучасна веб-панель керування чергами та завданнями
-└── scheduler-worker/                     # [Stateless Execution Engine]
+├── docker-compose.yml                     # Redis, PostgreSQL, Nginx та репліки сервісів
+├── docker/
+│   ├── Dockerfile                         # Gradle-збірка і таргети api, coordinator, worker
+│   └── api-proxy.conf                     # Nginx і DNS-виявлення реплік API
+├── scheduler-common/                      # Домен, прикладні сервіси та сховища
+│   └── src/main/kotlin/com/tarashor/scheduler/
+│       ├── core/model/Models.kt            # TaskSpec, TaskSeries, TaskInstance, QueueSpec
+│       ├── core/ratelimit/QueueRateLimiter.kt  # Окремий Token Bucket
+│       ├── queue/TaskQueue.kt              # Порт черги, пріоритети та InMemoryTaskQueue
+│       ├── service/CloudTaskService.kt     # Разові завдання, серії, Run Now та видалення
+│       ├── service/ExecutionCompletionService.kt  # Стан виконання й повтори
+│       └── storage/
+│           ├── RedisStorage.kt             # Черга, ліз і реєстр воркерів
+│           ├── PostgresStores.kt           # Метадані, стан і PostgreSQL-черга
+│           ├── TaskSeriesStore.kt          # Транзакційний запис серії й Outbox
+│           └── StorageFactory.kt           # Вибір адаптерів за середовищем
+├── scheduler-coordinator/                 # Outbox, лідерський ліз і відновлення
+│   └── src/main/kotlin/com/tarashor/scheduler/
+│       ├── cluster/LeaderElector.kt
+│       ├── coordinator/SchedulerCoordinator.kt
+│       ├── coordinator/service/WorkerReconciliationService.kt
+│       ├── coordinator/service/QueueDispatchService.kt  # Окремий push-диспетчер
+│       └── outbox/TransactionalOutboxDispatcher.kt
+├── scheduler-api/                         # REST API й веб-панель
+│   ├── src/main/kotlin/com/tarashor/scheduler/api/
+│   │   ├── CloudTaskController.kt           # Черги, завдання, серії та mock-ціль
+│   │   ├── ApiController.kt                 # Стан кластера, воркери, DLQ
+│   │   └── DashboardController.kt
+│   └── src/main/resources/static/index.html
+└── scheduler-worker/                      # Виконання готових завдань
     └── src/main/kotlin/com/tarashor/scheduler/worker/
-        ├── WorkerNode.kt                 # Compute Loop з Pull-backpressure
-        └── HashedTimingWheel.kt          # O(1) Timing Wheel для надвисокої точності (< 50ms)
+        ├── WorkerConfig.kt                 # Місткість та резервні слоти
+        ├── WorkerNode.kt                   # Pull-цикл, heartbeats і ACK
+        ├── TaskRunner.kt                   # HTTP, Shell і симуляція
+        └── HashedTimingWheel.kt             # Допоміжний локальний таймер
 ```
 
 ---
@@ -676,58 +655,59 @@ job-scheduler/
 
 ### Варіант A: Docker Compose (Redis 7 + PostgreSQL 16 + Мікросервіси)
 
-Запуск кластера однією командою:
+Запуск кластера:
 
 ```bash
-docker-compose up --build
+docker compose up --build -d
 ```
 
-Розгортаються такі контейнери:
-1. **`scheduler-redis`**: **Redis 7 Alpine** на порті `6379` (16 шардованих черг `scheduler:queue:ready:{0..15}`, лідерські блокування `SET NX PX`, реєстр воркерів `scheduler:workers`, DLQ).
-2. **`scheduler-postgres`**: **PostgreSQL 16** на порті `5432` з персистентним томом `postgres-data` (метадані завдань, transactional outbox, аудит запусків).
-3. **`scheduler-api`**: Stateless API-шлюз та інтерактивна веб-панель на `http://localhost:8080`.
-4. **`scheduler-coordinator-1`**: Активний лідер, диспетчер Outbox-подій, Reaper завислих воркерів.
-5. **`scheduler-coordinator-2`**: Standby-координатор для миттєвого failover.
-6. **`scheduler-worker-1`**: Stateless воркер-под Alpha (місткість: 4, pull з Redis, HashedTimingWheel).
-7. **`scheduler-worker-2`**: Stateless воркер-под Beta (місткість: 4, pull з Redis, HashedTimingWheel).
+Compose запускає такі сервіси:
 
-Масштабування API або воркерів:
+1. **`redis`** — Redis 7 на порту `6379`. Зберігає пріоритетні черги, захоплення, реєстр воркерів, ліз та DLQ.
+2. **`postgres`** — PostgreSQL 16 на порту `5432`. Використовує іменований том `postgres-data` для каталогу, серій, стану виконання та Outbox.
+3. **`scheduler-api`** — репліки REST API та веб-панелі. **`scheduler-api-proxy`** публікує порт `8080` і знаходить репліки через DNS Compose.
+4. **`scheduler-coordinator-1` і `scheduler-coordinator-2`** — два активні координатори, які публікують серії, перевіряють воркерів і беруть участь у виборах лідера.
+5. **`scheduler-worker-1` і `scheduler-worker-2`** — воркери з типовою місткістю `4`. Compose задає фіксований ID лише для `scheduler-worker-2`. Для реплік масштабуйте `scheduler-worker-1`.
+
 ```bash
-docker-compose up --scale scheduler-api=3 --scale scheduler-worker-1=2 -d
+docker compose up --build --scale scheduler-api=3 --scale scheduler-worker-1=2 -d
 ```
+
+`WORKER_CAPACITY` і `WORKER_URGENT_SLOTS` можна передати через середовище Compose. Наприклад, при значеннях `4` і `1` кожен воркер має три спільні слоти і один терміновий.
 
 ---
 
 ### Варіант B: Локальний запуск через Gradle
 
+Потрібні JDK 21 і спільні сховища для всіх трьох процесів. Для цього варіанта запустіть у Compose лише Redis і PostgreSQL, а порт `8080` залиште для локального API.
+
 ```bash
-# Термінал 1: Запуск API
+docker compose up -d redis postgres
+
+# У кожному з трьох терміналів
+export REDIS_HOST=127.0.0.1 POSTGRES_HOST=127.0.0.1
+export POSTGRES_DB=scheduler POSTGRES_USER=scheduler POSTGRES_PASSWORD=scheduler_secret
+
+# Термінал 1
 ./gradlew :scheduler-api:bootRun
 
-# Термінал 2: Запуск Координатора
+# Термінал 2
 ./gradlew :scheduler-coordinator:bootRun
 
-# Термінал 3: Запуск Воркера
+# Термінал 3
 WORKER_ID=worker-alpha ./gradlew :scheduler-worker:bootRun
 ```
+
+Без налаштувань Redis або PostgreSQL застосунки використовують локальні адаптери. Окремі JVM мають окремі in-memory черги, тому для наскрізного запуску в кількох процесах налаштуйте їм спільну чергу.
 
 ---
 
 ### Інтерактивна веб-панель керування (Dashboard)
 
-Відкрийте у браузері:
-👉 **[http://localhost:8080/](http://localhost:8080/)**
+Відкрийте [http://localhost:8080/](http://localhost:8080/).
 
-Панель надає:
-- **Вкладка «⚡ Queues & Delayed Tasks»**:
-  - Таблиця черг: перегляд лімітів швидкості (Token Bucket), одночасності (Concurrency Semaphore), лічильників завдань за статусами.
-  - Кнопки **Pause**, **Resume**, **Purge** для кожної черги.
-  - Створення нових черг через модальне вікно.
-  - Таблиця завдань із фільтром по чергах: перегляд статусу, таймера зворотного відліку затримки, цільового URL.
-  - Кнопки **Run Now (Force Run)** та **Cancel (Delete)**.
-  - Кнопка **«⚡ Quick Test Task»** для миттєвої відправки тестового вебхука на вбудований mock-ендпоінт.
-- **Вкладка «📅 Cron & Batch Jobs»**: реєстрація та запуск періодичних джоб, перегляд історії виконань `job_runs`.
-- **Вкладка «🖥️ Cluster & DLQ»**: телеметрія воркерів у реальному часі, активний лідер, Fencing Token, кнопка симуляції збою лідера (Stepdown) та перезапуск помилкових завдань із DLQ.
+- **Queues & Delayed Tasks** показує стани черг, лічильники та завдання. У формі **Enqueue Task** задаються HTTP або Shell-дія, пріоритет, затримка першого запуску, кількість запусків та інтервал. Кожен запуск серії має окремий рядок і дату старту. Кнопки **Run Now** та **Cancel** стосуються окремих запусків. **Quick Test Task** надсилає завдання на вбудований mock-ендпоінт.
+- **Cluster & DLQ** показує реєстр воркерів, стан лізу, токен і записи DLQ. Доступні звільнення лідерського лізу та повтор із DLQ.
 
 ---
 
@@ -735,10 +715,14 @@ WORKER_ID=worker-alpha ./gradlew :scheduler-worker:bootRun
 
 ### Черги завдань: Queues API
 
+Ці ендпоінти керують каталогом логічних черг. Для звичайного подання через `/api/tasks` і `/api/tasks/series` використовується `default`, а внутрішню чергу виконання визначає пріоритет. Адаптер API також підтримує `GET /api/queues/{queueId}`, `DELETE /api/queues/{queueId}` та ендпоінти завдань із префіксом `/api/queues/{queueId}/tasks`.
+
 #### 1. Список усіх черг та їхня статистика
+
 ```bash
-curl -s http://localhost:8080/api/queues | jq
+curl -fsS http://localhost:8080/api/queues | jq
 ```
+
 ```json
 [
   {
@@ -757,151 +741,196 @@ curl -s http://localhost:8080/api/queues | jq
       "maxAttempts": 5,
       "minBackoffMs": 1000,
       "maxBackoffMs": 300000,
-      "maxDoublings": 4
+      "maxDoublings": 4,
+      "maxRetryDurationMs": 86400000
     }
   }
 ]
 ```
 
-#### 2. Створення нової черги з лімітами
+#### 2. Створення черги за назвою
+
 ```bash
-curl -X POST http://localhost:8080/api/queues \
-  -H "Content-Type: application/json" \
-  -d '{
-    "queueId": "email-notifications",
-    "rateLimits": {
-      "maxDispatchesPerSecond": 20.0,
-      "maxConcurrentDispatches": 5,
-      "maxBurstSize": 40
-    },
-    "retryConfig": {
-      "maxAttempts": 3,
-      "minBackoffMs": 2000,
-      "maxBackoffMs": 60000
-    }
-  }'
+curl -fsS -X POST http://localhost:8080/api/queues \
+  -H 'Content-Type: application/json' \
+  -d '{"queueId": "email-notifications"}'
 ```
 
+Запит приймає `queueId` і використовує типові метадані. Пропускну здатність Compose регулюють кількість реплік і слоти воркерів.
+
 #### 3. Призупинення черги (Pause)
+
+Оновлює стан запису черги на `PAUSED`. У Compose pull-цикл бере готові завдання безпосередньо з Redis, орієнтуючись на запланований час і вільні слоти.
+
 ```bash
-curl -X POST http://localhost:8080/api/queues/email-notifications/pause
+curl -fsS -X POST http://localhost:8080/api/queues/email-notifications/pause
 ```
 
 #### 4. Відновлення черги (Resume)
+
+Оновлює стан запису черги на `RUNNING`.
+
 ```bash
-curl -X POST http://localhost:8080/api/queues/email-notifications/resume
+curl -fsS -X POST http://localhost:8080/api/queues/email-notifications/resume
 ```
 
 #### 5. Очищення черги (Purge)
+
+Видаляє записи очікуваних завдань із каталогу й повертає `purgedTaskCount`. Дія обмежена каталогом. Воркери можуть виконати завдання, яке вже було поставлене в Redis.
+
 ```bash
-curl -X POST http://localhost:8080/api/queues/email-notifications/purge
+curl -fsS -X POST http://localhost:8080/api/queues/email-notifications/purge
 ```
 
 ---
 
 ### Відкладені та миттєві завдання: Tasks API
 
+Клієнт подає завдання без вибору черги. Поле `priority` приймає `URGENT`, `NORMAL` (типово) або `BULK`. Завдання стає доступним після запланованого часу. Пропущений або порожній `taskId` генерується автоматично. Якщо `maxAttempts` не задано, модель використовує `5` спроб.
+
 #### 1. Створення миттєвого завдання (Push HTTP Webhook)
+
 ```bash
-curl -X POST http://localhost:8080/api/queues/default/tasks \
-  -H "Content-Type: application/json" \
+curl -fsS -X POST http://localhost:8080/api/tasks \
+  -H 'Content-Type: application/json' \
   -d '{
     "taskId": "order-charge-1001",
+    "priority": "URGENT",
     "target": {
       "type": "HttpRequest",
       "url": "http://localhost:8080/api/mock/target",
       "httpMethod": "POST",
-      "body": "{\"orderId\": \"1001\", \"amount\": 49.99}"
+      "body": "{\"orderId\":\"1001\"}"
     }
   }'
 ```
 
 #### 2. Створення відкладеного завдання (Delayed Task, наприклад через 60 секунд)
-```bash
-# Обчислюємо час: зараз + 60000 мс
-SCHEDULE_TIME=$(($(date +%s%N)/1000000 + 60000))
 
-curl -X POST http://localhost:8080/api/queues/default/tasks \
-  -H "Content-Type: application/json" \
-  -d "{
-    \"taskId\": \"scheduled-reminder-1002\",
-    \"scheduleTimeEpochMs\": $SCHEDULE_TIME,
-    \"target\": {
-      \"type\": \"HttpRequest\",
-      \"url\": \"http://localhost:8080/api/mock/target\",
-      \"httpMethod\": \"POST\",
-      \"body\": \"{\\\"reminder\\\": \\\"Send cart abandonment email\\\"}\"
-    }
-  }"
+```bash
+SCHEDULE_TIME=$(python3 -c 'import time; print(time.time_ns() // 1_000_000 + 60_000)')
+
+curl -fsS -X POST http://localhost:8080/api/tasks \
+  -H 'Content-Type: application/json' \
+  -d @- <<JSON
+{
+  "taskId": "scheduled-reminder-1002",
+  "scheduleTimeEpochMs": $SCHEDULE_TIME,
+  "target": {
+    "type": "HttpRequest",
+    "url": "http://localhost:8080/api/mock/target",
+    "httpMethod": "POST"
+  }
+}
+JSON
 ```
 
-#### 3. Список завдань у черзі
+#### Серія повторних запусків
+
+`POST /api/tasks/series` приймає `seriesId`, шаблон `task`, `count` від 1 до 100 та `intervalMs`. Для кількох запусків інтервал має бути додатним. Час першого запуску задає `task.scheduleTimeEpochMs`, за його відсутності застосовується поточний час. Наступні запуски розраховуються від першого за фіксованим інтервалом.
+
 ```bash
-curl -s http://localhost:8080/api/queues/default/tasks | jq
+curl -fsS -X POST http://localhost:8080/api/tasks/series \
+  -H 'Content-Type: application/json' \
+  -d '{
+    "seriesId": "report-preview-v1",
+    "task": {
+      "priority": "NORMAL",
+      "target": {
+        "type": "HttpRequest",
+        "url": "http://localhost:8080/api/mock/target",
+        "httpMethod": "POST"
+      }
+    },
+    "count": 3,
+    "intervalMs": 600000
+  }'
 ```
+
+Відповідь `201` містить `seriesId` і масив `runs`. Приклад створює `report-preview-v1-1`, `report-preview-v1-2` і `report-preview-v1-3` з інтервалом 10 хвилин. У Compose повторний запит із тим самим `seriesId` повертає початковий збережений план. Для іншої серії передайте новий ID.
+
+#### 3. Список завдань
+
+```bash
+curl -fsS 'http://localhost:8080/api/tasks?status=COMPLETED' | jq
+```
+
+`GET /api/tasks` повертає завдання логічної черги `default`. Параметр `status` необов’язковий. Для іншої черги використайте `GET /api/queues/{queueId}/tasks`.
 
 #### 4. Отримання інформації про конкретне завдання
+
 ```bash
-curl -s http://localhost:8080/api/queues/default/tasks/order-charge-1001 | jq
+curl -fsS http://localhost:8080/api/tasks/order-charge-1001 | jq
 ```
 
+API повертає стан поточної спроби, номер спроби, час старту й завершення та доступний результат. Для HTTP-завдання код відповіді входить у `responseOutput`.
+
 #### 5. Примусовий запуск завдання негайно (Force Run)
+
+Переплановує вибране завдання на поточний час і скидає лічильник до першої спроби. Дію починає воркер, коли доступний відповідний слот.
+
 ```bash
-curl -X POST http://localhost:8080/api/queues/default/tasks/scheduled-reminder-1002/run
+curl -fsS -X POST http://localhost:8080/api/tasks/scheduled-reminder-1002/run
 ```
 
 #### 6. Скасування / видалення завдання
+
+Видаляє запис завдання з каталогу та записує стан `CANCELLED`. Для ще не захопленого запуску серії в Compose також прибирає елемент із Redis і додає маркер, що запобігає пізнішій доставці з Outbox. Видалення разового завдання в Compose може залишити вже поставлений елемент у Redis. Уже запущена дія може завершитися після видалення.
+
 ```bash
-curl -X DELETE http://localhost:8080/api/queues/default/tasks/scheduled-reminder-1002
+curl -fsS -X DELETE http://localhost:8080/api/tasks/report-preview-v1-2
 ```
 
 ---
 
 ### Mock Target Webhook для тестування
 
-Вбудований локальний вебхук для перевірки відправки завдань:
+Вбудована ціль приймає `GET /api/mock/target` і `POST /api/mock/target`. У Compose воркер спрямовує точну URL `http://localhost:8080/api/mock/target` до внутрішнього сервісу API через `MOCK_TASK_TARGET_URL`.
+
 ```bash
-curl -X POST http://localhost:8080/api/mock/target \
-  -H "Content-Type: application/json" \
-  -d '{"test": "payload"}'
+curl -fsS -X POST http://localhost:8080/api/mock/target \
+  -H 'Content-Type: application/json' \
+  -d '{"test":"payload"}'
 ```
-Відповідь:
+
 ```json
 {
   "status": "SUCCESS",
   "message": "Cloud Task executed successfully by mock target",
-  "echoPayload": "{\"test\": \"payload\"}",
+  "echoPayload": "{\"test\":\"payload\"}",
   "timestampEpochMs": 1741800500000
 }
 ```
 
 ---
 
-### Кластерні ендпоінти та Cron API
+### Кластерні ендпоінти
 
-- **Перевірка стану кластера**: `GET /api/health`
-- **Список воркерів**: `GET /api/workers`
-- **Симуляція збою лідера (Failover)**: `POST /api/cluster/stepdown`
-- **Черга помилок (DLQ)**: `GET /api/dlq` та `POST /api/dlq/{id}/retry`
+- `GET /api/health` — поточний ліз координатора, токен, розмір готової черги й DLQ.
+- `GET /api/workers` — відомі воркери, їхній стан, місткість та навантаження.
+- `POST /api/cluster/stepdown` — звільнення поточного лідерського лізу.
+- `GET /api/dlq` та `POST /api/dlq/{id}/retry` — перегляд і ручний повтор завдання з DLQ.
 
 ---
 
 ## 9. Верифікація тестового набору
 
-Усі компоненти покриті модульними та інтеграційними тестами:
 ```bash
 ./gradlew test
 ```
 
 | Тестовий клас | Що перевіряється |
 | :--- | :--- |
-| **`CloudTaskServiceTest`** | Створення черг, pause/resume, purge, дедуплікація завдань за `taskId`, відкладений запуск, force-run та скасування. |
-| **`QueueRateLimiterTest`** | Алгоритм Token Bucket (`maxDispatchesPerSecond`, burst size), обмеження одночасності (`maxConcurrentDispatches`), блокування черг у стані `PAUSED`. |
-| **`QueueDispatchServiceTest`** | Push-диспетчеризація завдань, перевірка рейт-лімітів перед відправкою, відтермінування завдань при паузі черги. |
-| **`PostgresStoresTest`** | Робота `PostgresQueueStore`, `PostgresTaskStore` та `PostgresLeaseStore` поверх реального PostgreSQL 16. |
-| **`ApiApplicationTest`** | Інтеграційні тести Spring Boot контролерів: `CloudTaskController`, `ApiController`, перевірка mock-ендпоінта та DTO. |
-| **`LeaderElectionTest`** | Безпека обрання лідера та перевірка монотонних Fencing Tokens. |
-| **`HashedTimingWheelTest`** | Субсекундна точність диспетчеризації (< 50мс). |
+| **`CloudTaskServiceTest`** | Каталог черг, створення, дедуплікація, Run Now і видалення на in-memory сховищі. |
+| **`TaskQueueAndDLQTest`** | Пріоритети, повтори, DLQ, відновлення прострочених захоплень та захист від застарілого ACK. |
+| **`PostgresStoresTest`** | JDBC-сховища, rollback і повторне подання серії на тимчасовій SQLite-базі. Реальний PostgreSQL використовується в перевірках через Compose. |
+| **`ApiApplicationTest`** | REST-контракти черг, разових завдань, серій, стану кластера і mock-цілі. |
+| **`EndToEndSchedulerTest`** | Виконання повторів і відновлення завдань після зникнення воркера. |
+| **`TransactionalOutboxTest`** | Диспетчеризація подій і збереження Outbox між відкриттями SQLite-бази. |
+| **`QueueRateLimiterTest`** і **`QueueDispatchServiceTest`** | Окремі Token Bucket і push-диспетчер, які не входять до pull-циклу Compose. |
+| **`LeaderElectionTest`** | Ліз, взаємне виключення та перехід лідерства. |
+| **`WorkerApplicationTest`** | Зарезервований терміновий слот під час виконання фонового завдання. |
+| **`ScheduledTaskPrecisionTest`** | Початок дії в межах ±2 с від розкладу та регресія блокування слота майбутнім завданням. |
 
 ---
 

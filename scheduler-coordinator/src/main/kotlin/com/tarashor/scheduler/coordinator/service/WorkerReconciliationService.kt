@@ -36,6 +36,10 @@ class DefaultWorkerReconciliationService(
                 val activeTasks = runHistoryStore.findActiveTaskInstances().filter { it.assignedWorkerId == worker.workerId }
                 for (task in activeTasks) {
                     logger.warn("Reclaiming task '${task.taskInstanceId}' from dead worker '${worker.workerId}'")
+                    // Remove the worker's queue lease before creating the retry.
+                    // Otherwise the visibility-timeout reaper could later
+                    // requeue the same execution a second time.
+                    taskQueue.ack(task)
                     val requeued = taskQueue.requeueWithBackoff(task, "Worker '${worker.workerId}' crashed / timed out")
                     runHistoryStore.saveTaskInstance(requeued)
                     reclaimedCount++

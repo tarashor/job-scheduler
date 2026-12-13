@@ -4,6 +4,7 @@ import com.tarashor.scheduler.cluster.InMemoryLeaseStore
 import com.tarashor.scheduler.coordinator.SchedulerCoordinator
 import com.tarashor.scheduler.core.model.*
 import com.tarashor.scheduler.queue.InMemoryTaskQueue
+import com.tarashor.scheduler.service.DefaultCloudTaskService
 import com.tarashor.scheduler.storage.*
 import com.tarashor.scheduler.worker.WorkerNode
 import kotlinx.coroutines.delay
@@ -16,7 +17,7 @@ import kotlin.test.assertTrue
 class EndToEndSchedulerTest {
 
     @Test
-    fun `test multi-task job end-to-end execution`() = runBlocking {
+    fun `test repeated tasks run end to end`() = runBlocking {
         val storage = InMemorySchedulerStorage()
         val leaseStore = InMemoryLeaseStore()
         val taskQueue = InMemoryTaskQueue()
@@ -46,34 +47,16 @@ class EndToEndSchedulerTest {
         delay(1000)
         assertTrue(coordinator.isLeader())
 
-        // Create atomic script job
-        val job = JobSpec(
-            jobId = "test-atomic-job",
-            name = "Test Atomic Script Job",
-            schedule = ScheduleSpec.Immediate,
-            action = JobAction.Shell("echo 'Hello Atomic Job'")
-        )
-        storage.saveJob(job)
+        val service = DefaultCloudTaskService(storage, storage, storage, storage, taskQueue)
+        val task = TaskSpec(target = TaskTarget.Simulate(durationMs = 10))
+        val series = service.scheduleSeries("default", TaskSeriesRequest("end-to-end", task, 3, 50))
 
-        val run = coordinator.triggerJob("test-atomic-job", triggerSource = "TEST")
-        assertNotNull(run)
-
-        // Poll until completion or timeout (max 10 seconds)
-        var completed = false
-        for (i in 1..20) {
-            val currentRun = storage.getRun(run.runId)
-            if (currentRun?.status == JobStatus.COMPLETED) {
-                completed = true
-                break
+        kotlinx.coroutines.withTimeout(5_000) {
+            while (series.runs.any { storage.getTaskInstance(it.taskId)?.status != TaskStatus.COMPLETED }) {
+                delay(50)
             }
-            delay(500)
         }
-
-        assertTrue(completed, "JobRun should have reached COMPLETED status")
-
-        val taskInstances = storage.getTaskInstancesForRun(run.runId)
-        assertEquals(1, taskInstances.size)
-        assertEquals(JobStatus.COMPLETED, taskInstances[0].status)
+        assertEquals(3, series.runs.size)
 
         worker.stop()
         coordinator.stop()
@@ -182,109 +165,40 @@ class EndToEndSchedulerTest {
         delay(600)
         assertTrue(coordinator.isLeader())
 
-        // Create job in API's store only
-        val job = JobSpec(
-            jobId = "decoupled-job",
-            name = "Decoupled Architecture Test",
-            schedule = ScheduleSpec.Immediate,
-            action = JobAction.Shell("echo hello")
-        )
-        apiMetadataStore.saveJob(job)
+        val cloudStorage = InMemorySchedulerStorage()
+        val service = DefaultCloudTaskService(cloudStorage, cloudStorage, historyStore, cloudStorage, taskQueue)
+        val task = service.createTask("default", TaskSpec(target = TaskTarget.Simulate(durationMs = 10)))
 
-        // Trigger job execution
-        val triggeredRun = coordinator.triggerJob("decoupled-job", triggerSource = "API_EVENT")
-        assertNotNull(triggeredRun)
-        val runId = triggeredRun.runId
-
-        // Wait for execution
-        var runCompleted = false
-        for (i in 1..30) {
-            val r = historyStore.getRun(runId)
-            if (r?.status == JobStatus.COMPLETED) {
-                runCompleted = true
-                break
-            }
-            delay(100)
+        kotlinx.coroutines.withTimeout(5_000) {
+            while (historyStore.getTaskInstance(task.taskId)?.status != TaskStatus.COMPLETED) delay(50)
         }
-        assertTrue(runCompleted, "Run should reach COMPLETED status")
-
-        // Verify status in HistoryStore
-        val run = historyStore.getRun(runId)
-        assertNotNull(run)
-        assertEquals(JobStatus.COMPLETED, run.status)
-
-        val taskInstances = historyStore.getTaskInstancesForRun(runId)
-        assertEquals(1, taskInstances.size)
-        assertEquals(TaskStatus.COMPLETED, taskInstances[0].status)
-        assertEquals("stateless-worker-1", taskInstances[0].assignedWorkerId)
+        val completed = assertNotNull(historyStore.getTaskInstance(task.taskId))
+        assertEquals("stateless-worker-1", completed.assignedWorkerId)
 
         statelessWorker.stop()
         coordinator.stop()
     }
 
     @Test
-    fun `test declarative scheduling for OneOff future time and Immediate without manual trigger`() = runBlocking {
+    fun `stored legacy jobs do not start`() = runBlocking {
         val storage = InMemorySchedulerStorage()
-        val leaseStore = InMemoryLeaseStore()
         val taskQueue = InMemoryTaskQueue()
-
         val coordinator = SchedulerCoordinator(
-            coordinatorId = "coord-declarative",
-            leaseStore = leaseStore,
+            coordinatorId = "retired-schedules",
+            leaseStore = InMemoryLeaseStore(),
             storage = storage,
             taskQueue = taskQueue,
-            tickIntervalMs = 100
+            tickIntervalMs = 50
         )
+        storage.saveJob(JobSpec(jobId = "historic", name = "Historical batch job"))
         coordinator.start()
-        for (i in 1..20) {
-            if (coordinator.isLeader()) break
-            delay(50)
+        try {
+            delay(300)
+            assertEquals(0, taskQueue.queueSize())
+            assertEquals(emptyList(), storage.listRuns())
+            assertNotNull(storage.getJob("historic"))
+        } finally {
+            coordinator.stop()
         }
-
-        // 1. OneOff future job: scheduled for 30 minutes in the future (no manual trigger!)
-        val futureTime = System.currentTimeMillis() + 1_800_000L
-        val oneOffJob = JobSpec(
-            jobId = "future-renewal-job",
-            name = "Renewal in 30 minutes",
-            schedule = ScheduleSpec.OneOff(futureTime),
-            action = JobAction.Shell("echo charged")
-        )
-        storage.saveJob(oneOffJob)
-
-        // Wait for coordinator tick to auto-process declarative schedule
-        var futureTaskQueued = false
-        for (i in 1..30) {
-            val instances = storage.findActiveTaskInstances().filter { it.jobId == "future-renewal-job" }
-            if (instances.isNotEmpty()) {
-                val task = instances.first()
-                assertEquals(futureTime, task.scheduledAtEpochMs)
-                futureTaskQueued = true
-                break
-            }
-            delay(100)
-        }
-        assertTrue(futureTaskQueued, "OneOff job should be automatically enqueued with future scheduledAtEpochMs")
-
-        // 2. Immediate job: executed right away (no manual trigger!)
-        val immediateJob = JobSpec(
-            jobId = "immediate-signup-job",
-            name = "Immediate Signup Charge",
-            schedule = ScheduleSpec.Immediate,
-            action = JobAction.Shell("echo signup-ok")
-        )
-        storage.saveJob(immediateJob)
-
-        var immediateTaskQueued = false
-        for (i in 1..30) {
-            val instances = storage.findActiveTaskInstances().filter { it.jobId == "immediate-signup-job" }
-            if (instances.isNotEmpty()) {
-                immediateTaskQueued = true
-                break
-            }
-            delay(100)
-        }
-        assertTrue(immediateTaskQueued, "Immediate job should be automatically enqueued right away")
-
-        coordinator.stop()
     }
 }
