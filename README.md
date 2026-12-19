@@ -656,11 +656,19 @@ docker compose up --build --scale scheduler-api=3 --scale scheduler-coordinator=
 
 Під час першого запуску після переходу з двох окремих сервісів координатора додайте `--remove-orphans`, щоб Compose прибрав контейнери сервісів, яких більше немає в конфігурації.
 
-**Оновлення формату JSON для запусків завдань**
+**Одночасне оновлення сервісів Scheduler**
 
-Перед оновленням зупиніть усі репліки API, координаторів і воркерів попередньої версії. Залиште Redis і PostgreSQL запущеними. Під час старту нова версія перейменовує `jobId` на `queueId`, а `jobExecution` і `taskInstance` у записах Outbox та DLQ на `execution`. Міграція охоплює історію та Outbox у PostgreSQL, а також готові, захоплені та невдалі завдання в Redis. Клієнти API після оновлення читають `execution` у відповідях DLQ та `queueId` у JSON запусків.
+Спочатку зберіть нові образи. Потім зупиніть усі репліки API, координаторів і воркерів та запустіть їх разом з новими образами. Redis і PostgreSQL залишаються запущеними. Якщо ви масштабуєте сервіси, додайте до `up` свої прапорці `--scale`.
 
-Під час того ж оновлення PostgreSQL перейменовує `task_instances` на `task_executions`, `instance_id` на `execution_id` і `job_id` на `queue_id` в одній транзакції зі збереженням записів та індексів. Якщо PostgreSQL не отримує потрібне блокування за 2 секунди, транзакція відкочується. Після звільнення блокування можна повторити запуск.
+```bash
+docker compose build scheduler-api scheduler-coordinator scheduler-worker-1 scheduler-worker-2
+docker compose stop scheduler-api scheduler-coordinator scheduler-worker-1 scheduler-worker-2
+docker compose up -d --no-deps --no-build scheduler-api scheduler-coordinator scheduler-worker-1 scheduler-worker-2
+docker compose ps
+curl --fail http://localhost:8080/api/health
+```
+
+Якщо база та записи вже оновлені, сервіси одразу використовують `task_executions` й актуальний JSON. Під час першого запуску зі старими даними сервіси автоматично перейменовують таблицю й колонки PostgreSQL та оновлюють записи в PostgreSQL і Redis. Якщо PostgreSQL не отримує потрібне блокування за 2 секунди, транзакція відкочується. Після звільнення блокування повторіть запуск.
 
 **Як працює `api-proxy.conf`**
 
