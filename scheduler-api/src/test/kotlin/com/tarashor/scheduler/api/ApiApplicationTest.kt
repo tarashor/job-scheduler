@@ -2,7 +2,7 @@ package com.tarashor.scheduler.api
 
 import com.tarashor.scheduler.api.storage.ApiStorage
 import com.tarashor.scheduler.api.model.TaskSpec
-import com.tarashor.scheduler.api.service.CloudTaskService
+import com.tarashor.scheduler.api.service.TaskService
 import kotlinx.coroutines.runBlocking
 import org.junit.jupiter.api.Test
 import org.springframework.beans.factory.annotation.Autowired
@@ -25,7 +25,7 @@ class ApiApplicationTest {
     private lateinit var mockMvc: MockMvc
 
     @Autowired
-    private lateinit var cloudTaskService: CloudTaskService
+    private lateinit var taskService: TaskService
 
     @Test
     fun `health reports queue metrics without leader state`() {
@@ -80,7 +80,7 @@ class ApiApplicationTest {
         val taskId = "existing-named-queue-task"
         val queueId = "existing-queue"
         runBlocking {
-            cloudTaskService.createTask(queueId, TaskSpec(taskId = taskId))
+            taskService.createTask(queueId, TaskSpec(taskId = taskId))
         }
 
         mockMvc.perform(get("/api/tasks"))

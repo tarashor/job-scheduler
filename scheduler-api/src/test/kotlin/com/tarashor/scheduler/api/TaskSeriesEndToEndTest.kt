@@ -3,7 +3,8 @@ package com.tarashor.scheduler.api
 import com.tarashor.scheduler.api.model.TaskSeriesRequest
 import com.tarashor.scheduler.api.model.TaskSpec
 import com.tarashor.scheduler.api.model.TaskTarget
-import com.tarashor.scheduler.api.service.DefaultCloudTaskService
+import com.tarashor.scheduler.api.service.QueueService
+import com.tarashor.scheduler.api.service.TaskSeriesService
 import com.tarashor.scheduler.api.storage.inMemoryApiStorage
 import com.tarashor.scheduler.coordinator.SchedulerCoordinator
 import com.tarashor.scheduler.coordinator.service.DefaultWorkerReconciliationService
@@ -40,10 +41,8 @@ class TaskSeriesEndToEndTest {
         )
         worker.start()
 
-        val service = DefaultCloudTaskService(
-            storage.queueStore, storage.taskStore, shared.runHistoryStore, shared.outboxStore,
-            taskQueue, storage.taskSeriesStore
-        )
+        val queueService = QueueService(storage.queueStore, storage.taskStore)
+        val service = TaskSeriesService(queueService, storage.taskSeriesStore)
         val task = TaskSpec(target = TaskTarget.Simulate(durationMs = 10))
         val series = service.scheduleSeries("default", TaskSeriesRequest("end-to-end", task, 3, 50))
 

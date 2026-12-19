@@ -1,8 +1,9 @@
 package com.tarashor.scheduler.api
 
 import com.tarashor.scheduler.queue.TaskQueue
-import com.tarashor.scheduler.api.service.CloudTaskService
-import com.tarashor.scheduler.api.service.DefaultCloudTaskService
+import com.tarashor.scheduler.api.service.QueueService
+import com.tarashor.scheduler.api.service.TaskSeriesService
+import com.tarashor.scheduler.api.service.TaskService
 import com.tarashor.scheduler.storage.RunHistoryStore
 import com.tarashor.scheduler.api.storage.ApiStorage
 import com.tarashor.scheduler.storage.WorkerRegistry
@@ -30,18 +31,25 @@ class ApiConfig : WebMvcConfigurer {
     fun taskQueue(apiStorage: ApiStorage): TaskQueue = apiStorage.shared.taskQueue
 
     @Bean
-    fun cloudTaskService(
+    fun queueService(apiStorage: ApiStorage): QueueService = QueueService(apiStorage.queueStore, apiStorage.taskStore)
+
+    @Bean
+    fun taskService(
         apiStorage: ApiStorage,
+        queueService: QueueService,
         runHistoryStore: RunHistoryStore,
         taskQueue: TaskQueue
-    ): CloudTaskService = DefaultCloudTaskService(
-        queueStore = apiStorage.queueStore,
+    ): TaskService = TaskService(
+        queueService = queueService,
         taskStore = apiStorage.taskStore,
         runHistoryStore = runHistoryStore,
         outboxStore = apiStorage.shared.outboxStore,
-        taskQueue = taskQueue,
-        taskSeriesStore = apiStorage.taskSeriesStore
+        taskQueue = taskQueue
     )
+
+    @Bean
+    fun taskSeriesService(apiStorage: ApiStorage, queueService: QueueService): TaskSeriesService =
+        TaskSeriesService(queueService, apiStorage.taskSeriesStore)
 
     override fun configureMessageConverters(converters: MutableList<HttpMessageConverter<*>>) {
         val json = Json {

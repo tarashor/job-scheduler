@@ -3,7 +3,8 @@ plugins {
 }
 rootProject.name = "job-scheduler"
 
-include("scheduler-common")
+include("scheduler-core")
+include("scheduler-storage")
 include("scheduler-coordinator")
 include("scheduler-worker")
 include("scheduler-api")

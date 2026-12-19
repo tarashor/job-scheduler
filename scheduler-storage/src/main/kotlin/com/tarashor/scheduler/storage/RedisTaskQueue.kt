@@ -14,12 +14,11 @@ import kotlin.math.min
 import kotlin.math.pow
 import kotlin.random.Random
 
-class RedisStorage(private val pool: JedisPool) : TaskQueue, WorkerRegistry {
-    private val logger = LoggerFactory.getLogger(RedisStorage::class.java)
+class RedisTaskQueue(private val pool: JedisPool) : TaskQueue {
+    private val logger = LoggerFactory.getLogger(RedisTaskQueue::class.java)
     private val json = Json { ignoreUnknownKeys = true }
 
     // Keys
-    private val keyWorkers = "scheduler:workers"
     private val numShards = 16
     private val normalQueueKeys = List(numShards) { "scheduler:queue:ready:$it" }
     private val urgentQueueKeys = listOf("scheduler:queue:ready:urgent")
@@ -46,7 +45,6 @@ class RedisStorage(private val pool: JedisPool) : TaskQueue, WorkerRegistry {
         }
     }
 
-    // --- TASK QUEUE ---
     override suspend fun enqueue(task: TaskInstance) = updateReadyTask(task)
 
     override suspend fun enqueueSeriesRun(event: OutboxEvent) = updateReadyTask(event.taskInstance, seriesOperation = "dispatch")
@@ -245,24 +243,5 @@ class RedisStorage(private val pool: JedisPool) : TaskQueue, WorkerRegistry {
 
     override suspend fun dlqSize(): Int = withContext(Dispatchers.IO) {
         pool.resource.use { it.hlen(keyDlq).toInt() }
-    }
-
-    override fun upsertWorker(worker: WorkerInfo) {
-        pool.resource.use { it.hset(keyWorkers, worker.workerId, json.encodeToString(worker)) }
-    }
-
-    override fun getWorker(workerId: String): WorkerInfo? {
-        pool.resource.use {
-            val raw = it.hget(keyWorkers, workerId) ?: return null
-            return json.decodeFromString(raw)
-        }
-    }
-
-    override fun listWorkers(): List<WorkerInfo> {
-        pool.resource.use {
-            return it.hgetAll(keyWorkers).values
-                .map { raw -> json.decodeFromString<WorkerInfo>(raw) }
-                .sortedBy { w -> w.workerId }
-        }
     }
 }

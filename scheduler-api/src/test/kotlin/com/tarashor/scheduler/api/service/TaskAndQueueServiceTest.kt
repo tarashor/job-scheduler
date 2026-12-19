@@ -7,15 +7,15 @@ import kotlinx.coroutines.runBlocking
 import org.junit.jupiter.api.Test
 import kotlin.test.*
 
-class CloudTaskServiceTest {
+class TaskAndQueueServiceTest {
 
     @Test
     fun `test queue lifecycle - create, pause, resume, purge, stats`() = runBlocking {
         val storage = inMemoryApiStorage()
         val shared = storage.shared
-        val service = DefaultCloudTaskService(
-            storage.queueStore, storage.taskStore, shared.runHistoryStore, shared.outboxStore,
-            shared.taskQueue, storage.taskSeriesStore
+        val queueService = QueueService(storage.queueStore, storage.taskStore)
+        val taskService = TaskService(
+            queueService, storage.taskStore, shared.runHistoryStore, shared.outboxStore, shared.taskQueue
         )
 
         // 1. Create custom queue
@@ -24,41 +24,41 @@ class CloudTaskServiceTest {
             rateLimits = RateLimits(maxDispatchesPerSecond = 20.0, maxConcurrentDispatches = 5),
             retryConfig = RetryConfig(maxAttempts = 3, minBackoffMs = 500)
         )
-        service.createQueue(queueSpec)
+        queueService.createQueue(queueSpec)
 
-        val retrieved = service.getQueue("billing-queue")
+        val retrieved = queueService.getQueue("billing-queue")
         assertNotNull(retrieved)
         assertEquals(20.0, retrieved.rateLimits.maxDispatchesPerSecond)
         assertEquals(QueueState.RUNNING, retrieved.state)
 
         // 2. Add tasks to queue
-        service.createTask("billing-queue", TaskSpec(
+        taskService.createTask("billing-queue", TaskSpec(
             taskId = "task-1",
             target = TaskTarget.HttpRequest(url = "http://localhost:8080/api/mock/target")
         ))
-        service.createTask("billing-queue", TaskSpec(
+        taskService.createTask("billing-queue", TaskSpec(
             taskId = "task-2",
             target = TaskTarget.HttpRequest(url = "http://localhost:8080/api/mock/target")
         ))
 
-        var stats = service.getQueueStats("billing-queue")
+        var stats = queueService.getQueueStats("billing-queue")
         assertEquals(2, stats.pendingTaskCount)
 
         // 3. Pause queue
-        service.pauseQueue("billing-queue")
-        val paused = service.getQueue("billing-queue")
+        queueService.pauseQueue("billing-queue")
+        val paused = queueService.getQueue("billing-queue")
         assertEquals(QueueState.PAUSED, paused?.state)
 
         // 4. Resume queue
-        service.resumeQueue("billing-queue")
-        val resumed = service.getQueue("billing-queue")
+        queueService.resumeQueue("billing-queue")
+        val resumed = queueService.getQueue("billing-queue")
         assertEquals(QueueState.RUNNING, resumed?.state)
 
         // 5. Purge queue
-        val purgedCount = service.purgeQueue("billing-queue")
+        val purgedCount = queueService.purgeQueue("billing-queue")
         assertEquals(2, purgedCount)
 
-        stats = service.getQueueStats("billing-queue")
+        stats = queueService.getQueueStats("billing-queue")
         assertEquals(0, stats.pendingTaskCount)
     }
 
@@ -66,15 +66,15 @@ class CloudTaskServiceTest {
     fun `test task creation, deduplication, force-run, and cancellation`() = runBlocking {
         val storage = inMemoryApiStorage()
         val shared = storage.shared
-        val service = DefaultCloudTaskService(
-            storage.queueStore, storage.taskStore, shared.runHistoryStore, shared.outboxStore,
-            shared.taskQueue, storage.taskSeriesStore
+        val queueService = QueueService(storage.queueStore, storage.taskStore)
+        val taskService = TaskService(
+            queueService, storage.taskStore, shared.runHistoryStore, shared.outboxStore, shared.taskQueue
         )
 
         val futureTime = System.currentTimeMillis() + 600_000L // 10 minutes in future
 
         // 1. Create delayed task
-        val task = service.createTask("default", TaskSpec(
+        val task = taskService.createTask("default", TaskSpec(
             taskId = "delayed-task-1",
             scheduleTimeEpochMs = futureTime,
             target = TaskTarget.HttpRequest(
@@ -89,7 +89,7 @@ class CloudTaskServiceTest {
         assertEquals(TaskStatus.QUEUED, task.status)
 
         // 2. Deduplication check: submitting same taskId returns existing task
-        val duplicate = service.createTask("default", TaskSpec(
+        val duplicate = taskService.createTask("default", TaskSpec(
             taskId = "delayed-task-1",
             scheduleTimeEpochMs = futureTime + 10000,
             target = TaskTarget.HttpRequest(url = "https://different.url")
@@ -97,12 +97,12 @@ class CloudTaskServiceTest {
         assertEquals(task.scheduleTimeEpochMs, duplicate.scheduleTimeEpochMs)
 
         // 3. Force-run task now (overrides schedule delay)
-        val forced = assertNotNull(service.runTask("delayed-task-1"))
+        val forced = assertNotNull(taskService.runTask("delayed-task-1"))
         assertTrue(forced.scheduleTimeEpochMs <= System.currentTimeMillis())
 
         // 4. Delete task
-        val secondTask = service.createTask("default", TaskSpec(taskId = "to-delete"))
-        assertTrue(service.deleteTask("to-delete"))
-        assertNull(service.getTask("to-delete"))
+        val secondTask = taskService.createTask("default", TaskSpec(taskId = "to-delete"))
+        assertTrue(taskService.deleteTask("to-delete"))
+        assertNull(taskService.getTask("to-delete"))
     }
 }
