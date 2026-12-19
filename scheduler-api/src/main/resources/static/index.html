@@ -198,7 +198,7 @@
                     <thead>
                         <tr>
                             <th>DLQ ID</th>
-                            <th>Task ID</th>
+                            <th>Execution ID</th>
                             <th>Attempts</th>
                             <th>Failure Reason</th>
                             <th>Failed At</th>
@@ -509,8 +509,8 @@
             tbody.innerHTML = entries.map(e => `
                 <tr>
                     <td><code>${e.id.substring(0, 8)}...</code></td>
-                    <td><strong>${e.taskInstance.taskId}</strong></td>
-                    <td>${e.taskInstance.attempt}</td>
+                    <td><strong>${e.execution.executionId}</strong></td>
+                    <td>${e.execution.attempt}</td>
                     <td style="color: var(--accent-red);">${e.reason}</td>
                     <td>${new Date(e.failedAtEpochMs).toLocaleTimeString()}</td>
                     <td><button onclick="retryDlq('${e.id}')" class="btn-sm btn-amber">Retry</button></td>

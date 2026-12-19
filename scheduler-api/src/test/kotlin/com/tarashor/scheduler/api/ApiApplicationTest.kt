@@ -3,6 +3,8 @@ package com.tarashor.scheduler.api
 import com.tarashor.scheduler.api.storage.ApiStorage
 import com.tarashor.scheduler.api.model.TaskSpec
 import com.tarashor.scheduler.api.service.TaskService
+import com.tarashor.scheduler.core.model.TaskAction
+import com.tarashor.scheduler.core.model.TaskExecution
 import kotlinx.coroutines.runBlocking
 import org.junit.jupiter.api.Test
 import org.springframework.beans.factory.annotation.Autowired
@@ -41,6 +43,23 @@ class ApiApplicationTest {
     @Test
     fun `cluster stepdown endpoint is retired`() {
         mockMvc.perform(post("/api/cluster/stepdown")).andExpect(status().isNotFound)
+    }
+
+    @Test
+    fun `dead letter entries expose the execution ID`() {
+        val execution = TaskExecution(
+            executionId = "failed-execution",
+            queueId = "failed-tasks",
+            action = TaskAction.Simulate(),
+            maxRetries = 1
+        )
+        runBlocking {
+            apiStorage.shared.taskQueue.requeueWithBackoff(execution, "Execution failed")
+        }
+
+        mockMvc.perform(get("/api/dlq"))
+            .andExpect(status().isOk)
+            .andExpect(jsonPath("$[?(@.execution.executionId == 'failed-execution')].execution.queueId").value("failed-tasks"))
     }
 
     @Test

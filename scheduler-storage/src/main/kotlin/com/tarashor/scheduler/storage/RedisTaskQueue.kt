@@ -14,6 +14,10 @@ import kotlin.math.min
 import kotlin.math.pow
 import kotlin.random.Random
 
+internal const val READY_PAYLOADS_KEY = "scheduler:queue:payloads"
+internal const val PROCESSING_PAYLOADS_KEY = "scheduler:queue:processing"
+internal const val DEAD_LETTER_KEY = "scheduler:queue:dlq"
+
 class RedisTaskQueue(private val pool: JedisPool) : TaskQueue {
     private val logger = LoggerFactory.getLogger(RedisTaskQueue::class.java)
     private val json = Json { ignoreUnknownKeys = true }
@@ -24,20 +28,17 @@ class RedisTaskQueue(private val pool: JedisPool) : TaskQueue {
     private val urgentQueueKeys = listOf("scheduler:queue:ready:urgent")
     private val bulkQueueKeys = listOf("scheduler:queue:ready:bulk")
     private val dispatchOrder = DispatchOrder()
-    private val keyQueuePayloads = "scheduler:queue:payloads"
-    private val keyQueueProcessing = "scheduler:queue:processing"
     private val keyQueueProcessingDeadlines = "scheduler:queue:processing:deadlines"
     private val keyQueueProcessingTokens = "scheduler:queue:processing:tokens"
     private val keyDispatchedSeriesRuns = "scheduler:queue:series-dispatches"
     private val leaseKeys = listOf(
-        keyQueuePayloads, keyQueueProcessing, keyQueueProcessingDeadlines, keyQueueProcessingTokens
+        READY_PAYLOADS_KEY, PROCESSING_PAYLOADS_KEY, keyQueueProcessingDeadlines, keyQueueProcessingTokens
     )
     private val claimLeaseMs = 60_000L
     private val queueRoundRobin = java.util.concurrent.atomic.AtomicInteger(0)
-    private val keyDlq = "scheduler:queue:dlq"
 
-    private fun getShardKey(taskInstanceId: String, priority: TaskPriority): String {
-        val shardId = (taskInstanceId.hashCode() and 0x7FFFFFFF) % numShards
+    private fun getShardKey(executionId: String, priority: TaskPriority): String {
+        val shardId = (executionId.hashCode() and 0x7FFFFFFF) % numShards
         return when (priority) {
             TaskPriority.URGENT -> urgentQueueKeys.single()
             TaskPriority.NORMAL -> normalQueueKeys[shardId]
@@ -45,20 +46,20 @@ class RedisTaskQueue(private val pool: JedisPool) : TaskQueue {
         }
     }
 
-    override suspend fun enqueue(task: TaskInstance) = updateReadyTask(task)
+    override suspend fun enqueue(task: TaskExecution) = updateReadyTask(task)
 
-    override suspend fun enqueueSeriesRun(event: OutboxEvent) = updateReadyTask(event.taskInstance, seriesOperation = "dispatch")
+    override suspend fun enqueueSeriesRun(event: OutboxEvent) = updateReadyTask(event.execution, seriesOperation = "dispatch")
 
-    override suspend fun rescheduleSeriesRun(task: TaskInstance) = updateReadyTask(task, seriesOperation = "reschedule")
+    override suspend fun rescheduleSeriesRun(task: TaskExecution) = updateReadyTask(task, seriesOperation = "reschedule")
 
-    override suspend fun cancelSeriesRun(task: TaskInstance) = updateReadyTask(task, seriesOperation = "cancel")
+    override suspend fun cancelSeriesRun(task: TaskExecution) = updateReadyTask(task, seriesOperation = "cancel")
 
-    private suspend fun updateReadyTask(task: TaskInstance, seriesOperation: String = ""): Unit = withContext(Dispatchers.IO) {
+    private suspend fun updateReadyTask(task: TaskExecution, seriesOperation: String = ""): Unit = withContext(Dispatchers.IO) {
         val queued = task.copy(status = TaskStatus.QUEUED, claimToken = null)
         val payload = json.encodeToString(queued)
-        val shardKey = getShardKey(queued.taskInstanceId, queued.priority)
+        val shardKey = getShardKey(queued.executionId, queued.priority)
         val previousShards = TaskPriority.entries.filter { it != queued.priority }
-            .map { getShardKey(queued.taskInstanceId, it) }
+            .map { getShardKey(queued.executionId, it) }
         pool.resource.use { jedis ->
             jedis.eval(
                 """
@@ -74,14 +75,14 @@ class RedisTaskQueue(private val pool: JedisPool) : TaskQueue {
                 if ARGV[4] ~= '' then redis.call('HSET', KEYS[3], ARGV[1], '1') end
                 return 1
                 """.trimIndent(),
-                listOf(keyQueuePayloads, shardKey, keyDispatchedSeriesRuns) + previousShards,
-                listOf(queued.taskInstanceId, payload, queued.scheduledAtEpochMs.toString(), seriesOperation)
+                listOf(READY_PAYLOADS_KEY, shardKey, keyDispatchedSeriesRuns) + previousShards,
+                listOf(queued.executionId, payload, queued.scheduledAtEpochMs.toString(), seriesOperation)
             )
         }
-        logger.debug("Redis: Updated ready task '${task.taskInstanceId}' on shard '$shardKey'")
+        logger.debug("Redis: Updated ready task '${task.executionId}' on shard '$shardKey'")
     }
 
-    override suspend fun poll(maxWaitMs: Long, urgentOnly: Boolean): TaskInstance? = withContext(Dispatchers.IO) {
+    override suspend fun poll(maxWaitMs: Long, urgentOnly: Boolean): TaskExecution? = withContext(Dispatchers.IO) {
         val deadline = System.currentTimeMillis() + maxWaitMs
         while (System.currentTimeMillis() <= deadline) {
             val now = System.currentTimeMillis()
@@ -121,14 +122,14 @@ class RedisTaskQueue(private val pool: JedisPool) : TaskQueue {
                 ) as? String
             }
             if (payload != null) {
-                return@withContext json.decodeFromString<TaskInstance>(payload).copy(claimToken = claimToken)
+                return@withContext json.decodeFromString<TaskExecution>(payload).copy(claimToken = claimToken)
             }
             kotlinx.coroutines.delay(min(100L, maxWaitMs))
         }
         return@withContext null
     }
 
-    override suspend fun ack(task: TaskInstance): Boolean = withContext(Dispatchers.IO) {
+    override suspend fun ack(task: TaskExecution): Boolean = withContext(Dispatchers.IO) {
         pool.resource.use { jedis ->
             val removed = jedis.eval(
                 """
@@ -140,8 +141,8 @@ class RedisTaskQueue(private val pool: JedisPool) : TaskQueue {
                 end
                 return 0
                 """.trimIndent(),
-                listOf(keyQueueProcessing, keyQueueProcessingDeadlines, keyQueueProcessingTokens),
-                listOf(task.taskInstanceId, task.claimToken ?: "")
+                listOf(PROCESSING_PAYLOADS_KEY, keyQueueProcessingDeadlines, keyQueueProcessingTokens),
+                listOf(task.executionId, task.claimToken ?: "")
             )
             removed == 1L
         }
@@ -155,11 +156,11 @@ class RedisTaskQueue(private val pool: JedisPool) : TaskQueue {
             for (id in ids) {
                 val removed = jedis.zrem(keyQueueProcessingDeadlines, id)
                 if (removed == 1L) {
-                    val payload = jedis.hget(keyQueueProcessing, id)
-                    jedis.hdel(keyQueueProcessing, id)
+                    val payload = jedis.hget(PROCESSING_PAYLOADS_KEY, id)
+                    jedis.hdel(PROCESSING_PAYLOADS_KEY, id)
                     jedis.hdel(keyQueueProcessingTokens, id)
                     if (payload != null) {
-                        val task = json.decodeFromString<TaskInstance>(payload)
+                        val task = json.decodeFromString<TaskExecution>(payload)
                         enqueue(task.copy(status = TaskStatus.QUEUED, claimToken = null, scheduledAtEpochMs = System.currentTimeMillis()))
                         reclaimed++
                     }
@@ -169,10 +170,10 @@ class RedisTaskQueue(private val pool: JedisPool) : TaskQueue {
         reclaimed
     }
 
-    override suspend fun requeueWithBackoff(task: TaskInstance, reason: String): TaskInstance = withContext(Dispatchers.IO) {
+    override suspend fun requeueWithBackoff(task: TaskExecution, reason: String): TaskExecution = withContext(Dispatchers.IO) {
         val nextAttempt = task.attempt + 1
         if (nextAttempt > task.maxRetries) {
-            logger.warn("Task '${task.taskInstanceId}' exceeded max retries. Moving to Redis DLQ.")
+            logger.warn("Task '${task.executionId}' exceeded max retries. Moving to Redis DLQ.")
             sendToDlq(task, "Exceeded max retries: $reason")
             return@withContext task.copy(status = TaskStatus.DEAD_LETTER, error = reason)
         }
@@ -199,31 +200,31 @@ class RedisTaskQueue(private val pool: JedisPool) : TaskQueue {
         return@withContext retryingTask
     }
 
-    private suspend fun sendToDlq(task: TaskInstance, reason: String): Unit = withContext(Dispatchers.IO) {
+    private suspend fun sendToDlq(task: TaskExecution, reason: String): Unit = withContext(Dispatchers.IO) {
         val entry = DeadLetterEntry(
             id = UUID.randomUUID().toString(),
-            taskInstance = task.copy(status = TaskStatus.DEAD_LETTER, error = reason),
+            execution = task.copy(status = TaskStatus.DEAD_LETTER, error = reason),
             reason = reason,
             failedAtEpochMs = System.currentTimeMillis()
         )
         pool.resource.use { jedis ->
-            jedis.hset(keyDlq, entry.id, json.encodeToString(entry))
+            jedis.hset(DEAD_LETTER_KEY, entry.id, json.encodeToString(entry))
         }
     }
 
     override suspend fun getDlqEntries(): List<DeadLetterEntry> = withContext(Dispatchers.IO) {
         pool.resource.use { jedis ->
-            jedis.hgetAll(keyDlq).values.map { json.decodeFromString<DeadLetterEntry>(it) }
+            jedis.hgetAll(DEAD_LETTER_KEY).values.map { json.decodeFromString<DeadLetterEntry>(it) }
                 .sortedByDescending { it.failedAtEpochMs }
         }
     }
 
-    override suspend fun retryDlqEntry(dlqEntryId: String): TaskInstance? = withContext(Dispatchers.IO) {
+    override suspend fun retryDlqEntry(dlqEntryId: String): TaskExecution? = withContext(Dispatchers.IO) {
         pool.resource.use { jedis ->
-            val raw = jedis.hget(keyDlq, dlqEntryId) ?: return@withContext null
-            jedis.hdel(keyDlq, dlqEntryId)
+            val raw = jedis.hget(DEAD_LETTER_KEY, dlqEntryId) ?: return@withContext null
+            jedis.hdel(DEAD_LETTER_KEY, dlqEntryId)
             val entry = json.decodeFromString<DeadLetterEntry>(raw)
-            val resetTask = entry.taskInstance.copy(
+            val resetTask = entry.execution.copy(
                 status = TaskStatus.QUEUED,
                 attempt = 1,
                 error = null,
@@ -242,6 +243,6 @@ class RedisTaskQueue(private val pool: JedisPool) : TaskQueue {
     }
 
     override suspend fun dlqSize(): Int = withContext(Dispatchers.IO) {
-        pool.resource.use { it.hlen(keyDlq).toInt() }
+        pool.resource.use { it.hlen(DEAD_LETTER_KEY).toInt() }
     }
 }

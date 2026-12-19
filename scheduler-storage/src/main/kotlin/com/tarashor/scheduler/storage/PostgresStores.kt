@@ -41,20 +41,20 @@ class PostgresRunHistoryStore(
 
     private fun getConnection(): Connection = dataSource.connection
 
-    override fun saveTaskInstance(instance: TaskInstance) {
+    override fun saveExecution(instance: TaskExecution) {
         val payload = json.encodeToString(instance)
         getConnection().use { conn ->
             conn.prepareStatement(
                 """
-                INSERT INTO task_instances(instance_id, run_id, job_id, task_id, status, scheduled_at, json_data)
+                INSERT INTO task_executions(execution_id, run_id, queue_id, task_id, status, scheduled_at, json_data)
                 VALUES (?, ?, ?, ?, ?, ?, ?)
-                ON CONFLICT(instance_id) DO UPDATE SET status = EXCLUDED.status, json_data = EXCLUDED.json_data
+                ON CONFLICT(execution_id) DO UPDATE SET status = EXCLUDED.status, json_data = EXCLUDED.json_data
                 """.trimIndent()
             ).use { stmt ->
-                stmt.setString(1, instance.taskInstanceId)
+                stmt.setString(1, instance.executionId)
                 stmt.setString(2, instance.runId)
-                stmt.setString(3, instance.jobId)
-                stmt.setString(4, instance.taskId)
+                stmt.setString(3, instance.queueId)
+                stmt.setString(4, instance.executionId)
                 stmt.setString(5, instance.status.name)
                 stmt.setLong(6, instance.scheduledAtEpochMs)
                 stmt.setString(7, payload)
@@ -63,26 +63,26 @@ class PostgresRunHistoryStore(
         }
     }
 
-    override fun getTaskInstance(taskInstanceId: String): TaskInstance? {
+    override fun getExecution(executionId: String): TaskExecution? {
         getConnection().use { conn ->
-            conn.prepareStatement("SELECT json_data FROM task_instances WHERE instance_id = ?").use { stmt ->
-                stmt.setString(1, taskInstanceId)
+            conn.prepareStatement("SELECT json_data FROM task_executions WHERE execution_id = ?").use { stmt ->
+                stmt.setString(1, executionId)
                 val rs = stmt.executeQuery()
                 if (rs.next()) {
-                    return json.decodeFromString<TaskInstance>(rs.getString("json_data"))
+                    return json.decodeFromString<TaskExecution>(rs.getString("json_data"))
                 }
             }
         }
         return null
     }
 
-    override fun findActiveTaskInstances(): List<TaskInstance> {
-        val list = mutableListOf<TaskInstance>()
+    override fun findActiveExecutions(): List<TaskExecution> {
+        val list = mutableListOf<TaskExecution>()
         getConnection().use { conn ->
-            conn.prepareStatement("SELECT json_data FROM task_instances WHERE status IN ('QUEUED', 'RUNNING', 'RETRYING')").use { stmt ->
+            conn.prepareStatement("SELECT json_data FROM task_executions WHERE status IN ('QUEUED', 'RUNNING', 'RETRYING')").use { stmt ->
                 val rs = stmt.executeQuery()
                 while (rs.next()) {
-                    list.add(json.decodeFromString<TaskInstance>(rs.getString("json_data")))
+                    list.add(json.decodeFromString<TaskExecution>(rs.getString("json_data")))
                 }
             }
         }
@@ -184,6 +184,7 @@ fun initializePostgresSchema(dataSource: DataSource, createTables: (Statement) -
 }
 
 fun initializeSharedSchema(dataSource: DataSource) = initializePostgresSchema(dataSource) { stmt ->
+    renameTaskExecutionTable(stmt)
     stmt.execute(
         """
         CREATE TABLE IF NOT EXISTS outbox_events (
@@ -199,10 +200,10 @@ fun initializeSharedSchema(dataSource: DataSource) = initializePostgresSchema(da
     stmt.execute("CREATE INDEX IF NOT EXISTS idx_outbox_events_status ON outbox_events(status, created_at ASC);")
     stmt.execute(
         """
-        CREATE TABLE IF NOT EXISTS task_instances (
-            instance_id VARCHAR(255) PRIMARY KEY,
+        CREATE TABLE IF NOT EXISTS task_executions (
+            execution_id VARCHAR(255) PRIMARY KEY,
             run_id VARCHAR(255) NOT NULL,
-            job_id VARCHAR(255) NOT NULL,
+            queue_id VARCHAR(255) NOT NULL,
             task_id VARCHAR(255) NOT NULL,
             status VARCHAR(50) NOT NULL,
             scheduled_at BIGINT NOT NULL,
@@ -210,6 +211,31 @@ fun initializeSharedSchema(dataSource: DataSource) = initializePostgresSchema(da
         );
         """.trimIndent()
     )
-    stmt.execute("CREATE INDEX IF NOT EXISTS idx_task_instances_run_id ON task_instances(run_id);")
-    stmt.execute("CREATE INDEX IF NOT EXISTS idx_task_instances_status ON task_instances(status);")
+    stmt.execute("CREATE INDEX IF NOT EXISTS idx_task_executions_run_id ON task_executions(run_id);")
+    stmt.execute("CREATE INDEX IF NOT EXISTS idx_task_executions_status ON task_executions(status);")
+    migratePostgresExecutionJson(stmt)
+}
+
+private fun renameTaskExecutionTable(statement: Statement) {
+    val connection = statement.connection
+    val oldTableExists = connection.metaData.getTables(
+        null, connection.schema, "task_instances", arrayOf("TABLE")
+    ).use { tables ->
+        generateSequence { if (tables.next()) tables.getString("TABLE_NAME") else null }
+            .any { it == "task_instances" }
+    }
+    if (!oldTableExists) return
+
+    val isPostgres = connection.metaData.databaseProductName == "PostgreSQL"
+    if (isPostgres) {
+        statement.execute("SET LOCAL lock_timeout = '2s'")
+    }
+    statement.execute("ALTER TABLE task_instances RENAME TO task_executions")
+    statement.execute("ALTER TABLE task_executions RENAME COLUMN instance_id TO execution_id")
+    statement.execute("ALTER TABLE task_executions RENAME COLUMN job_id TO queue_id")
+    if (isPostgres) {
+        statement.execute("ALTER INDEX IF EXISTS task_instances_pkey RENAME TO task_executions_pkey")
+        statement.execute("ALTER INDEX IF EXISTS idx_task_instances_run_id RENAME TO idx_task_executions_run_id")
+        statement.execute("ALTER INDEX IF EXISTS idx_task_instances_status RENAME TO idx_task_executions_status")
+    }
 }

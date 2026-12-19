@@ -1,7 +1,7 @@
 package com.tarashor.scheduler.worker
 
 import com.tarashor.scheduler.core.model.TaskAction
-import com.tarashor.scheduler.core.model.TaskInstance
+import com.tarashor.scheduler.core.model.TaskExecution
 import com.tarashor.scheduler.core.model.TaskPriority
 import com.tarashor.scheduler.queue.InMemoryTaskQueue
 import com.tarashor.scheduler.queue.TaskQueue
@@ -43,7 +43,7 @@ class ScheduledTaskPrecisionTest {
         val queue = InMemoryTaskQueue()
         val firstPollFinished = CompletableDeferred<Unit>()
         val observedQueue = object : TaskQueue by queue {
-            override suspend fun poll(maxWaitMs: Long, urgentOnly: Boolean): TaskInstance? {
+            override suspend fun poll(maxWaitMs: Long, urgentOnly: Boolean): TaskExecution? {
                 return queue.poll(maxWaitMs, urgentOnly).also { firstPollFinished.complete(Unit) }
             }
         }
@@ -70,16 +70,16 @@ class ScheduledTaskPrecisionTest {
             workerRegistry = InMemorySchedulerStorage(),
             runHistoryStore = InMemorySchedulerStorage(),
             taskRunner = object : TaskRunner {
-                override suspend fun execute(instance: TaskInstance, timeout: Duration): TaskExecutionResult {
+                override suspend fun execute(instance: TaskExecution, timeout: Duration): TaskExecutionResult {
                     starts.send(ActionStart(instance.executionId, System.currentTimeMillis()))
-                    return TaskExecutionResult(taskInstanceId = instance.executionId, success = true)
+                    return TaskExecutionResult(executionId = instance.executionId, success = true)
                 }
             }
         ).also { it.start() }
 
-    private fun scheduledTask(id: String, scheduledAt: Long, priority: TaskPriority) = TaskInstance(
+    private fun scheduledTask(id: String, scheduledAt: Long, priority: TaskPriority) = TaskExecution(
         executionId = id,
-        jobId = "default",
+        queueId = "default",
         action = TaskAction.Simulate(durationMs = 0),
         scheduledAtEpochMs = scheduledAt,
         triggerSource = "CLOUD_TASKS",

@@ -1,7 +1,7 @@
 package com.tarashor.scheduler
 
 import com.tarashor.scheduler.core.model.TaskAction
-import com.tarashor.scheduler.core.model.TaskInstance
+import com.tarashor.scheduler.core.model.TaskExecution
 import com.tarashor.scheduler.queue.InMemoryTaskQueue
 import kotlinx.coroutines.runBlocking
 import org.junit.jupiter.api.Test
@@ -17,10 +17,10 @@ class ShardedTaskQueueTest {
         val now = System.currentTimeMillis()
 
         // Task 1: ready now
-        val taskNow = TaskInstance(
+        val taskNow = TaskExecution(
             executionId = "task-now",
             runId = "run-1",
-            jobId = "job-1",
+            queueId = "job-1",
             action = TaskAction.Shell("echo now"),
             scheduledAtEpochMs = now
         )

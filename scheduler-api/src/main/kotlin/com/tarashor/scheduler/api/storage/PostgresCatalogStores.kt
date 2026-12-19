@@ -2,7 +2,7 @@ package com.tarashor.scheduler.api.storage
 
 import com.tarashor.scheduler.api.model.QueueSpec
 import com.tarashor.scheduler.api.model.TaskSpec
-import com.tarashor.scheduler.core.model.TaskInstance
+import com.tarashor.scheduler.core.model.TaskExecution
 import com.tarashor.scheduler.core.model.TaskStatus
 import com.tarashor.scheduler.storage.initializePostgresSchema
 import kotlinx.serialization.encodeToString
@@ -117,17 +117,17 @@ class PostgresTaskStore(
     }
     private val taskWithExecution = """
         FROM cloud_tasks AS task
-        LEFT JOIN task_instances AS execution
-            ON execution.instance_id = task.task_id
+        LEFT JOIN task_executions AS execution
+            ON execution.execution_id = task.task_id
             AND execution.run_id = task.task_id
-            AND $executionJsonExpression ->> 'jobId' = task.queue_id
+            AND $executionJsonExpression ->> 'queueId' = task.queue_id
             AND $executionJsonExpression ->> 'triggerSource' = 'CLOUD_TASKS'
     """.trimIndent()
 
     private fun readTask(row: ResultSet): TaskSpec {
         val task = json.decodeFromString<TaskSpec>(row.getString("task_json"))
         val executionJson = row.getString("execution_json") ?: return task
-        val execution = json.decodeFromString<TaskInstance>(executionJson)
+        val execution = json.decodeFromString<TaskExecution>(executionJson)
         return task.copy(
             status = execution.status,
             attempt = execution.attempt,

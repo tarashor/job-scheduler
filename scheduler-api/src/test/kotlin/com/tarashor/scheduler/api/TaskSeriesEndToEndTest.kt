@@ -47,7 +47,7 @@ class TaskSeriesEndToEndTest {
         val series = service.scheduleSeries("default", TaskSeriesRequest("end-to-end", task, 3, 50))
 
         kotlinx.coroutines.withTimeout(5_000) {
-            while (series.runs.any { shared.runHistoryStore.getTaskInstance(it.taskId)?.status != TaskStatus.COMPLETED }) {
+            while (series.runs.any { shared.runHistoryStore.getExecution(it.taskId)?.status != TaskStatus.COMPLETED }) {
                 delay(50)
             }
         }

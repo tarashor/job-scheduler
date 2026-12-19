@@ -1,6 +1,6 @@
 package com.tarashor.scheduler.worker
 
-import com.tarashor.scheduler.core.model.TaskInstance
+import com.tarashor.scheduler.core.model.TaskExecution
 import com.tarashor.scheduler.queue.TaskQueue
 import com.tarashor.scheduler.storage.RunHistoryStore
 import com.tarashor.scheduler.storage.WorkerRegistry
@@ -83,12 +83,12 @@ class WorkerNode(
         }
     }
 
-    private suspend fun processTask(task: TaskInstance) {
+    private suspend fun processTask(task: TaskExecution) {
         currentLoad.incrementAndGet()
         try {
             taskProcessor.process(task) { activeTaskIds.add(it) }
         } finally {
-            activeTaskIds.remove(task.taskInstanceId)
+            activeTaskIds.remove(task.executionId)
             currentLoad.decrementAndGet()
         }
     }

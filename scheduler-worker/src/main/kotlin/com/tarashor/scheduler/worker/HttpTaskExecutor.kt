@@ -1,7 +1,7 @@
 package com.tarashor.scheduler.worker
 
-import com.tarashor.scheduler.core.model.JobAction
-import com.tarashor.scheduler.core.model.TaskInstance
+import com.tarashor.scheduler.core.model.TaskAction
+import com.tarashor.scheduler.core.model.TaskExecution
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.slf4j.LoggerFactory
@@ -19,7 +19,7 @@ internal class HttpTaskExecutor(private val mockTargetUrl: String?) {
         .connectTimeout(10.seconds.toJavaDuration())
         .build()
 
-    suspend fun execute(instance: TaskInstance, action: JobAction.Http, timeout: Duration): TaskExecutionResult =
+    suspend fun execute(instance: TaskExecution, action: TaskAction.Http, timeout: Duration): TaskExecutionResult =
         withContext(Dispatchers.IO) {
             // The dashboard's bundled mock target lives in the API container when using Compose.
             val url = if (mockTargetUrl != null && action.url == "http://localhost:8080/api/mock/target") {
@@ -27,7 +27,7 @@ internal class HttpTaskExecutor(private val mockTargetUrl: String?) {
             } else {
                 action.url
             }
-            logger.info("Executing HTTP ${action.method} request for '${instance.taskInstanceId}' to $url")
+            logger.info("Executing HTTP ${action.method} request for '${instance.executionId}' to $url")
             try {
                 val requestBuilder = HttpRequest.newBuilder()
                     .uri(URI.create(url))
@@ -47,14 +47,14 @@ internal class HttpTaskExecutor(private val mockTargetUrl: String?) {
                 val isSuccess = response.statusCode() in 200..299
                 val body = response.body() ?: ""
                 TaskExecutionResult(
-                    taskInstanceId = instance.taskInstanceId,
+                    executionId = instance.executionId,
                     success = isSuccess,
                     output = "HTTP ${response.statusCode()}: $body",
                     error = if (!isSuccess) "HTTP status ${response.statusCode()}" else null
                 )
             } catch (e: Exception) {
                 TaskExecutionResult(
-                    taskInstanceId = instance.taskInstanceId,
+                    executionId = instance.executionId,
                     success = false,
                     error = e.message ?: e.javaClass.simpleName
                 )

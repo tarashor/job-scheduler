@@ -1,7 +1,7 @@
 package com.tarashor.scheduler
 
 import com.tarashor.scheduler.core.model.TaskAction
-import com.tarashor.scheduler.core.model.TaskInstance
+import com.tarashor.scheduler.core.model.TaskExecution
 import com.tarashor.scheduler.core.model.TaskPriority
 import com.tarashor.scheduler.core.model.TaskStatus
 import com.tarashor.scheduler.queue.InMemoryTaskQueue
@@ -16,7 +16,7 @@ class TaskQueueAndDLQTest {
     @Test
     fun `urgent tasks are preferred and lower priorities get a turn`() = runBlocking {
         val queue = InMemoryTaskQueue()
-        val task = TaskInstance(executionId = "normal", jobId = "job", action = TaskAction.Shell("echo task"))
+        val task = TaskExecution(executionId = "normal", queueId = "job", action = TaskAction.Shell("echo task"))
         queue.enqueue(task)
         queue.enqueue(task.copy(executionId = "bulk", priority = TaskPriority.BULK))
         repeat(8) { i -> queue.enqueue(task.copy(executionId = "urgent-$i", priority = TaskPriority.URGENT)) }
@@ -32,18 +32,18 @@ class TaskQueueAndDLQTest {
         val queue = InMemoryTaskQueue()
         val now = System.currentTimeMillis()
 
-        val task1 = TaskInstance(
+        val task1 = TaskExecution(
             executionId = "task-1",
             runId = "run-1",
-            jobId = "job-1",
+            queueId = "job-1",
             action = TaskAction.Shell("echo 1"),
             scheduledAtEpochMs = now + 100
         )
 
-        val task2 = TaskInstance(
+        val task2 = TaskExecution(
             executionId = "task-2",
             runId = "run-1",
-            jobId = "job-1",
+            queueId = "job-1",
             action = TaskAction.Shell("echo 2"),
             scheduledAtEpochMs = now - 50 // Ready earlier
         )
@@ -53,7 +53,7 @@ class TaskQueueAndDLQTest {
 
         val polled1 = queue.poll(maxWaitMs = 100)
         assertNotNull(polled1)
-        assertEquals("task-2", polled1.taskInstanceId, "Task with earlier scheduled time should be polled first")
+        assertEquals("task-2", polled1.executionId, "Task with earlier scheduled time should be polled first")
     }
 
     @Test
@@ -61,10 +61,10 @@ class TaskQueueAndDLQTest {
         val queue = InMemoryTaskQueue()
         val now = System.currentTimeMillis()
 
-        val task = TaskInstance(
+        val task = TaskExecution(
             executionId = "flaky-task-1",
             runId = "run-1",
-            jobId = "job-1",
+            queueId = "job-1",
             attempt = 1,
             maxRetries = 2,
             action = TaskAction.Shell("exit 1"),
@@ -84,7 +84,7 @@ class TaskQueueAndDLQTest {
 
         val dlqEntries = queue.getDlqEntries()
         assertEquals(1, dlqEntries.size)
-        assertEquals("flaky-task-1", dlqEntries.first().taskInstance.taskInstanceId)
+        assertEquals("flaky-task-1", dlqEntries.first().execution.executionId)
 
         // Replay from DLQ
         val replayed = queue.retryDlqEntry(dlqEntries.first().id)
@@ -97,10 +97,10 @@ class TaskQueueAndDLQTest {
     @Test
     fun `unacknowledged claim is requeued after lease expiry`() = runBlocking {
         val queue = InMemoryTaskQueue(claimLeaseMs = 1)
-        val task = TaskInstance(
+        val task = TaskExecution(
             executionId = "crash-task",
             runId = "run-crash",
-            jobId = "job-crash",
+            queueId = "job-crash",
             action = TaskAction.Simulate(durationMs = 1),
             scheduledAtEpochMs = System.currentTimeMillis()
         )
@@ -119,10 +119,10 @@ class TaskQueueAndDLQTest {
     @Test
     fun `stale claim cannot acknowledge a newer claim`() = runBlocking {
         val queue = InMemoryTaskQueue(claimLeaseMs = 1)
-        val task = TaskInstance(
+        val task = TaskExecution(
             executionId = "stale-claim-task",
             runId = "run-stale",
-            jobId = "job-stale",
+            queueId = "job-stale",
             action = TaskAction.Simulate(durationMs = 1),
             scheduledAtEpochMs = System.currentTimeMillis()
         )

@@ -1,6 +1,6 @@
 package com.tarashor.scheduler.worker.service
 
-import com.tarashor.scheduler.core.model.TaskInstance
+import com.tarashor.scheduler.core.model.TaskExecution
 import com.tarashor.scheduler.core.model.TaskStatus
 import com.tarashor.scheduler.queue.TaskQueue
 import com.tarashor.scheduler.storage.RunHistoryStore
@@ -19,9 +19,9 @@ internal class ClaimedTaskProcessor(
 ) {
     private val logger = LoggerFactory.getLogger("Worker-$workerId")
 
-    suspend fun process(task: TaskInstance, onStarted: (String) -> Unit) {
+    suspend fun process(task: TaskExecution, onStarted: (String) -> Unit) {
         if (cloudTasksOnly && task.triggerSource != "CLOUD_TASKS") {
-            runHistoryStore.saveTaskInstance(task.copy(status = TaskStatus.CANCELLED, completedAtEpochMs = System.currentTimeMillis()))
+            runHistoryStore.saveExecution(task.copy(status = TaskStatus.CANCELLED, completedAtEpochMs = System.currentTimeMillis()))
             taskQueue.ack(task)
             return
         }
@@ -31,16 +31,16 @@ internal class ClaimedTaskProcessor(
             startedAtEpochMs = System.currentTimeMillis(),
             lastHeartbeatEpochMs = System.currentTimeMillis()
         )
-        onStarted(runningTask.taskInstanceId)
-        runHistoryStore.saveTaskInstance(runningTask)
-        logger.info("Worker '$workerId' executing task '${runningTask.taskInstanceId}' (Attempt ${runningTask.attempt})")
+        onStarted(runningTask.executionId)
+        runHistoryStore.saveExecution(runningTask)
+        logger.info("Worker '$workerId' executing task '${runningTask.executionId}' (Attempt ${runningTask.attempt})")
 
         val result = try {
             taskRunner.execute(runningTask, timeout = 30.seconds)
         } catch (e: Exception) {
-            logger.error("Unexpected exception processing task '${runningTask.taskInstanceId}'", e)
+            logger.error("Unexpected exception processing task '${runningTask.executionId}'", e)
             TaskExecutionResult(
-                taskInstanceId = runningTask.taskInstanceId,
+                executionId = runningTask.executionId,
                 success = false,
                 error = e.message ?: e.javaClass.simpleName
             )

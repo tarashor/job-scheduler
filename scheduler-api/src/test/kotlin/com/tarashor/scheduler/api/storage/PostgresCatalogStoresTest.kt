@@ -41,7 +41,7 @@ class PostgresCatalogStoresTest {
 
         assertFailsWith<SQLException> { store.saveSeries(series) }
         assertNull(taskStore.getTask(first.taskId))
-        assertNull(runStore.getTaskInstance(first.taskId))
+        assertNull(runStore.getExecution(first.taskId))
         assertEquals(emptyList(), outboxStore.fetchPendingSeriesEvents(10))
 
         taskStore.deleteTask(second.taskId)
@@ -83,7 +83,7 @@ class PostgresCatalogStoresTest {
         assertNull(taskStore.getTask("order-task-1"))
 
         taskStore.saveTask(task)
-        runStore.saveTaskInstance(task.toJobExecution().copy(status = TaskStatus.COMPLETED, output = "done"))
+        runStore.saveExecution(task.toTaskExecution().copy(status = TaskStatus.COMPLETED, output = "done"))
         assertEquals("done", taskStore.getTask(task.taskId)?.responseOutput)
         assertEquals(listOf(task.taskId), taskStore.listTasks("orders-q", TaskStatus.COMPLETED).map { it.taskId })
         assertEquals(0, taskStore.purgeQueue("orders-q"))

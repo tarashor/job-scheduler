@@ -50,9 +50,9 @@ class TransactionalOutboxDispatcher(
                 taskQueue.enqueueSeriesRun(event)
                 outboxStore.markOutboxDispatched(event.eventId, System.currentTimeMillis())
                 dispatchedCount++
-                logger.info("Outbox: Dispatched task '${event.taskInstance.taskInstanceId}' to TaskQueue")
+                logger.info("Outbox: Dispatched task '${event.execution.executionId}' to TaskQueue")
             } catch (e: Exception) {
-                logger.error("Outbox: Failed to dispatch task instance '${event.taskInstance.taskInstanceId}'", e)
+                logger.error("Outbox: Failed to dispatch task execution '${event.execution.executionId}'", e)
             }
         }
         return dispatchedCount

@@ -1,7 +1,7 @@
 package com.tarashor.scheduler.api.model
 
-import com.tarashor.scheduler.core.model.JobAction
-import com.tarashor.scheduler.core.model.JobExecution
+import com.tarashor.scheduler.core.model.TaskAction
+import com.tarashor.scheduler.core.model.TaskExecution
 import com.tarashor.scheduler.core.model.TaskPriority
 import com.tarashor.scheduler.core.model.TaskStatus
 import kotlinx.serialization.SerialName
@@ -75,10 +75,10 @@ sealed interface TaskTarget {
     ) : TaskTarget
 }
 
-fun TaskTarget.toJobAction(): JobAction = when (this) {
-    is TaskTarget.HttpRequest -> JobAction.Http(url, httpMethod, body, headers)
-    is TaskTarget.Shell -> JobAction.Shell(command)
-    is TaskTarget.Simulate -> JobAction.Simulate(durationMs, shouldFail, message)
+private fun TaskTarget.toTaskAction(): TaskAction = when (this) {
+    is TaskTarget.HttpRequest -> TaskAction.Http(url, httpMethod, body, headers)
+    is TaskTarget.Shell -> TaskAction.Shell(command)
+    is TaskTarget.Simulate -> TaskAction.Simulate(durationMs, shouldFail, message)
 }
 
 @Serializable
@@ -101,20 +101,14 @@ data class TaskSpec(
     val priority: TaskPriority = TaskPriority.NORMAL,
     val seriesId: String? = null
 ) {
-    // Interoperability with JobExecution/TaskInstance
-    val taskInstanceId: String get() = taskId
-    val executionId: String get() = taskId
-    val jobId: String get() = queueId
-    val action: JobAction get() = target.toJobAction()
-
-    fun toJobExecution(): JobExecution = JobExecution(
+    fun toTaskExecution(): TaskExecution = TaskExecution(
         executionId = taskId,
-        jobId = queueId,
+        queueId = queueId,
         runId = taskId,
         status = status,
         attempt = if (attempt == 0) 1 else attempt,
         maxRetries = maxAttempts,
-        action = action,
+        action = target.toTaskAction(),
         scheduledAtEpochMs = scheduledAtEpochMs,
         startedAtEpochMs = dispatchedAtEpochMs,
         completedAtEpochMs = completedAtEpochMs,

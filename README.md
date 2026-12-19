@@ -121,7 +121,7 @@ sequenceDiagram
     end
 
     Worker->>Redis: Захопити завдання з часом старту до поточного моменту включно
-    Redis-->>Worker: TaskInstance і claimToken
+    Redis-->>Worker: TaskExecution і claimToken
     Worker->>PG: Записати RUNNING і час старту
     Worker->>Action: Почати виконання
     Action-->>Worker: Результат
@@ -166,9 +166,9 @@ Redis 7
 │   ├── scheduler:queue:ready:{0..15}      ZSET · NORMAL, ID → час запуску
 │   ├── scheduler:queue:ready:urgent       ZSET · URGENT, ID → час запуску
 │   ├── scheduler:queue:ready:bulk         ZSET · BULK, ID → час запуску
-│   └── scheduler:queue:payloads           Hash · ID → TaskInstance
+│   └── scheduler:queue:payloads           Hash · ID → TaskExecution
 ├── Активні захоплення
-│   ├── scheduler:queue:processing        Hash · ID → TaskInstance
+│   ├── scheduler:queue:processing        Hash · ID → TaskExecution
 │   ├── scheduler:queue:processing:deadlines  ZSET · ID → кінець лізу
 │   └── scheduler:queue:processing:tokens    Hash · ID → claimToken
 ├── scheduler:queue:series-dispatches     Hash · маркери доставки запусків серій
@@ -178,7 +178,7 @@ Redis 7
 
 ### 16-шардована відкладена черга (Sharded Sorted Sets)
 
-- `NORMAL` розподіляється між 16 ZSET за формулою `(taskInstanceId.hashCode() and 0x7FFFFFFF) % 16`. Для `URGENT` і `BULK` використовуються окремі ZSET.
+- `NORMAL` розподіляється між 16 ZSET за формулою `(executionId.hashCode() and 0x7FFFFFFF) % 16`. Для `URGENT` і `BULK` використовуються окремі ZSET.
 - Початковий шард `NORMAL` змінюється за round-robin. Порядок перегляду пріоритетів визначає `DispatchOrder`.
 - Один виклик Lua переглядає відповідні ZSET через `ZRANGE … BYSCORE` і атомарно переносить знайдене готове завдання в `processing`. Скрипт записує токен і строк захоплення.
 - Воркери забирають завдання лише після часу старту. Після завершення обробки ACK із відповідним `claimToken` прибирає активне захоплення.
@@ -220,7 +220,7 @@ Redis 7
 
 Запис метаданих у PostgreSQL і постановка завдання в Redis є двома окремими операціями. Збій між ними може залишити збережене завдання без запису в черзі.
 
-1. Для `POST /api/tasks/series` PostgreSQL зберігає `cloud_task_series`, записи в `cloud_tasks` і `task_instances` та події в `outbox_events` в одній транзакції. Повторний запит за тим самим `seriesId` повертає збережений план.
+1. Для `POST /api/tasks/series` PostgreSQL зберігає `cloud_task_series`, записи в `cloud_tasks` і `task_executions` та події в `outbox_events` в одній транзакції. Повторний запит за тим самим `seriesId` повертає збережений план.
 2. Кожна репліка координатора приблизно кожні 500 мс читає до 100 очікуваних подій серій за цикл. Lua-скрипт записує маркер доставки разом із завданням у Redis. Після успішної публікації координатор позначає подію `DISPATCHED`.
 3. Разове `POST /api/tasks` зберігає стан і подію Outbox у PostgreSQL, ставить завдання в Redis і підтверджує доставку в межах запиту. Координатори автоматично публікують очікувані події серій.
 
@@ -247,10 +247,10 @@ erDiagram
     QUEUE_SPEC ||--o{ TASK_SPEC : "логічна черга"
     TASK_SERIES o|--|{ TASK_SPEC : "запуски серії"
     TASK_SPEC ||--|| TASK_TARGET : "HTTP, Shell або симуляція"
-    TASK_SPEC ||--o| TASK_INSTANCE : "стан виконання"
-    TASK_INSTANCE ||--o| OUTBOX_EVENT : "доставка запуску серії"
-    TASK_INSTANCE ||--o{ DEAD_LETTER_ENTRY : "помилки після спроб"
-    WORKER_INFO o|--o{ TASK_INSTANCE : "призначений воркер"
+    TASK_SPEC ||--o| TASK_EXECUTION : "стан виконання"
+    TASK_EXECUTION ||--o| OUTBOX_EVENT : "доставка запуску серії"
+    TASK_EXECUTION ||--o{ DEAD_LETTER_ENTRY : "помилки після спроб"
+    WORKER_INFO o|--o{ TASK_EXECUTION : "призначений воркер"
 
     TASK_SERIES {
         string seriesId
@@ -263,7 +263,7 @@ erDiagram
         long scheduleTimeEpochMs
         enum priority
     }
-    TASK_INSTANCE {
+    TASK_EXECUTION {
         string executionId
         string assignedWorkerId
         long scheduledAtEpochMs
@@ -292,8 +292,8 @@ erDiagram
 
 #### 2. Моделі черги виконання та історії
 
-- **`JobExecution`** (також `TaskInstance`) — поточний стан запуску зі спробою, пріоритетом, дією, запланованим часом, значенням `claimToken` та результатом. Для задач REST API `triggerSource` має значення `CLOUD_TASKS`.
-- Клас `PostgresTaskStore` поєднує `cloud_tasks` із відповідним `task_instances` для читання стану, часу старту та результату.
+- **`TaskExecution`** — поточний стан запуску зі спробою, пріоритетом, дією, запланованим часом, значенням `claimToken` та результатом. Для задач REST API `triggerSource` має значення `CLOUD_TASKS`.
+- Клас `PostgresTaskStore` поєднує `cloud_tasks` із відповідним `task_executions` для читання стану, часу старту та результату.
 
 #### 3. Моделі кластерної координації та надійності
 
@@ -308,7 +308,7 @@ erDiagram
 | Дані | [Redis 7](scheduler-storage/src/main/kotlin/com/tarashor/scheduler/storage/RedisTaskQueue.kt) | [PostgreSQL 16](scheduler-storage/src/main/kotlin/com/tarashor/scheduler/storage/PostgresStores.kt) | Патерн доступу |
 | :--- | :--- | :--- | :--- |
 | Готові й захоплені завдання | ZSET та хеші `scheduler:queue:*` | — | Redis Lua за часом і пріоритетом |
-| `TaskInstance`, стан виконання | — | `task_instances` | Пошук за `instance_id` і читання разом із `cloud_tasks` |
+| `TaskExecution`, стан виконання | — | `task_executions` | Пошук за `execution_id` і читання разом із `cloud_tasks` |
 | `QueueSpec` і `TaskSpec` | — | `queues` і `cloud_tasks` | Точкове читання та список завдань за чергою й станом |
 | `TaskSeries` | Маркери доставки запусків | `cloud_task_series` | Повторний запит за `seriesId` повертає збережений план |
 | `OutboxEvent` | — | `outbox_events` | Координатор опитує `PENDING` для серій, API підтверджує доставку разових завдань |
@@ -348,17 +348,17 @@ CREATE TABLE IF NOT EXISTS cloud_task_series (
 );
 
 -- 3. Стан виконання
-CREATE TABLE IF NOT EXISTS task_instances (
-    instance_id VARCHAR(255) PRIMARY KEY,
+CREATE TABLE IF NOT EXISTS task_executions (
+    execution_id VARCHAR(255) PRIMARY KEY,
     run_id VARCHAR(255) NOT NULL,
-    job_id VARCHAR(255) NOT NULL,
+    queue_id VARCHAR(255) NOT NULL,
     task_id VARCHAR(255) NOT NULL,
     status VARCHAR(50) NOT NULL,
     scheduled_at BIGINT NOT NULL,
     json_data TEXT NOT NULL
 );
-CREATE INDEX IF NOT EXISTS idx_task_instances_run_id ON task_instances(run_id);
-CREATE INDEX IF NOT EXISTS idx_task_instances_status ON task_instances(status);
+CREATE INDEX IF NOT EXISTS idx_task_executions_run_id ON task_executions(run_id);
+CREATE INDEX IF NOT EXISTS idx_task_executions_status ON task_executions(status);
 
 -- 4. Транзакційний Outbox, тип події міститься в json_data
 CREATE TABLE IF NOT EXISTS outbox_events (
@@ -507,7 +507,7 @@ flowchart LR
 
     subgraph SharedPG["Спільний PostgreSQL 16"]
         Tasks["queues · cloud_tasks · cloud_task_series"]
-        History["task_instances"]
+        History["task_executions"]
         Events["outbox_events"]
     end
 
@@ -548,7 +548,7 @@ flowchart LR
 
 #### Рішення: Striped Sharded TaskQueue
 
-- Індекс для `NORMAL` визначає `(hashCode(taskInstanceId) and 0x7FFFFFFF) % 16`. Для `URGENT` та `BULK` є по одній множині на пріоритет.
+- Індекс для `NORMAL` визначає `(hashCode(executionId) and 0x7FFFFFFF) % 16`. Для `URGENT` та `BULK` є по одній множині на пріоритет.
 - Lua-код переглядає відповідні ZSET і захоплює одне готове завдання за один мережевий запит.
 - Шарди `NORMAL` переглядаються з обертанням початкової позиції. Їхні ідентифікатори завдань посилаються на payload у спільному хеші.
 
@@ -588,7 +588,7 @@ job-scheduler/
 │   └── api-proxy.conf                     # Nginx і DNS-виявлення реплік API
 ├── scheduler-core/                        # Спільні моделі та інтерфейси
 │   └── src/main/kotlin/com/tarashor/scheduler/
-│       ├── core/model/Models.kt            # TaskInstance, OutboxEvent, WorkerInfo
+│       ├── core/model/Models.kt            # TaskExecution, OutboxEvent, WorkerInfo
 │       ├── queue/TaskQueue.kt              # Інтерфейс черги виконання
 │       └── storage/                        # Інтерфейси історії, реєстру й Outbox
 ├── scheduler-storage/                     # Адаптери сховищ і ініціалізація підключень
@@ -655,6 +655,12 @@ docker compose up --build --scale scheduler-api=3 --scale scheduler-coordinator=
 ```
 
 Під час першого запуску після переходу з двох окремих сервісів координатора додайте `--remove-orphans`, щоб Compose прибрав контейнери сервісів, яких більше немає в конфігурації.
+
+**Оновлення формату JSON для запусків завдань**
+
+Перед оновленням зупиніть усі репліки API, координаторів і воркерів попередньої версії. Залиште Redis і PostgreSQL запущеними. Під час старту нова версія перейменовує `jobId` на `queueId`, а `jobExecution` і `taskInstance` у записах Outbox та DLQ на `execution`. Міграція охоплює історію та Outbox у PostgreSQL, а також готові, захоплені та невдалі завдання в Redis. Клієнти API після оновлення читають `execution` у відповідях DLQ та `queueId` у JSON запусків.
+
+Під час того ж оновлення PostgreSQL перейменовує `task_instances` на `task_executions`, `instance_id` на `execution_id` і `job_id` на `queue_id` в одній транзакції зі збереженням записів та індексів. Якщо PostgreSQL не отримує потрібне блокування за 2 секунди, транзакція відкочується. Після звільнення блокування можна повторити запуск.
 
 **Як працює `api-proxy.conf`**
 

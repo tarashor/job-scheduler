@@ -50,16 +50,16 @@ class StatelessCoordinatorTest {
         )
         worker.start()
 
-        val task = TaskInstance(executionId = "series-run", jobId = "default", action = TaskAction.Simulate(durationMs = 10))
+        val task = TaskExecution(executionId = "series-run", queueId = "default", action = TaskAction.Simulate(durationMs = 10))
         sharedStorage.saveOutboxEvent(OutboxEvent(
             eventId = "test-series-event",
             aggregateType = TASK_SERIES_EVENT,
             aggregateId = task.executionId,
-            jobExecution = task
+            execution = task
         ))
 
         kotlinx.coroutines.withTimeout(5_000) {
-            while (sharedStorage.getTaskInstance(task.executionId)?.status != TaskStatus.COMPLETED) delay(50)
+            while (sharedStorage.getExecution(task.executionId)?.status != TaskStatus.COMPLETED) delay(50)
         }
         assertEquals(0, sharedTaskQueue.queueSize())
         assertEquals(emptyList(), sharedStorage.fetchPendingSeriesEvents(10))
@@ -94,12 +94,12 @@ class StatelessCoordinatorTest {
 
         pod1.stop()
 
-        val task = TaskInstance(executionId = "failover-series-run", jobId = "default", action = TaskAction.Simulate(durationMs = 10))
+        val task = TaskExecution(executionId = "failover-series-run", queueId = "default", action = TaskAction.Simulate(durationMs = 10))
         sharedStorage.saveOutboxEvent(OutboxEvent(
             eventId = "failover-series-event",
             aggregateType = TASK_SERIES_EVENT,
             aggregateId = task.executionId,
-            jobExecution = task
+            execution = task
         ))
 
         val queued = assertNotNull(sharedTaskQueue.poll(maxWaitMs = 3_000))

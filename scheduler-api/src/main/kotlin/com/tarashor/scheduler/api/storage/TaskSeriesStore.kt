@@ -49,18 +49,18 @@ internal class JdbcTaskSeriesStore(private val connect: () -> Connection) : Task
             "INSERT INTO cloud_tasks (task_id, queue_id, status, schedule_time, created_at, json_data) VALUES (?, ?, ?, ?, ?, ?)"
         ).use { tasks ->
             conn.prepareStatement(
-                "INSERT INTO task_instances (instance_id, run_id, job_id, task_id, status, scheduled_at, json_data) VALUES (?, ?, ?, ?, ?, ?, ?)"
+                "INSERT INTO task_executions (execution_id, run_id, queue_id, task_id, status, scheduled_at, json_data) VALUES (?, ?, ?, ?, ?, ?, ?)"
             ).use { executions ->
                 conn.prepareStatement(
                     "INSERT INTO outbox_events (event_id, aggregate_id, status, created_at, json_data) VALUES (?, ?, ?, ?, ?)"
                 ).use { outbox ->
                     for ((index, task) in series.runs.withIndex()) {
-                        val execution = task.toJobExecution()
+                        val execution = task.toTaskExecution()
                         val event = OutboxEvent(
                             eventId = "task-series:${series.seriesId}:${index + 1}",
                             aggregateType = TASK_SERIES_EVENT,
                             aggregateId = task.taskId,
-                            jobExecution = execution
+                            execution = execution
                         )
                         tasks.setString(1, task.taskId)
                         tasks.setString(2, task.queueId)
@@ -72,8 +72,8 @@ internal class JdbcTaskSeriesStore(private val connect: () -> Connection) : Task
 
                         executions.setString(1, execution.executionId)
                         executions.setString(2, execution.runId)
-                        executions.setString(3, execution.jobId)
-                        executions.setString(4, execution.taskId)
+                        executions.setString(3, execution.queueId)
+                        executions.setString(4, task.taskId)
                         executions.setString(5, execution.status.name)
                         executions.setLong(6, execution.scheduledAtEpochMs)
                         executions.setString(7, json.encodeToString(execution))

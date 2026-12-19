@@ -2,7 +2,7 @@ package com.tarashor.scheduler.worker
 
 import com.tarashor.scheduler.storage.StorageBundle
 import com.tarashor.scheduler.core.model.TaskAction
-import com.tarashor.scheduler.core.model.TaskInstance
+import com.tarashor.scheduler.core.model.TaskExecution
 import com.tarashor.scheduler.core.model.TaskPriority
 import com.tarashor.scheduler.queue.InMemoryTaskQueue
 import com.tarashor.scheduler.storage.InMemorySchedulerStorage
@@ -49,7 +49,7 @@ class WorkerApplicationTest {
             runHistoryStore = InMemorySchedulerStorage(),
             urgentReservedSlots = 1,
             taskRunner = object : TaskRunner {
-                override suspend fun execute(instance: TaskInstance, timeout: Duration): TaskExecutionResult {
+                override suspend fun execute(instance: TaskExecution, timeout: Duration): TaskExecutionResult {
                     when (instance.priority) {
                         TaskPriority.BULK -> {
                             if (!bulkStarted.complete(Unit)) secondBulkStarted.complete(Unit)
@@ -58,13 +58,13 @@ class WorkerApplicationTest {
                         TaskPriority.URGENT -> urgentRan.complete(Unit)
                         TaskPriority.NORMAL -> error("Unexpected task priority")
                     }
-                    return TaskExecutionResult(taskInstanceId = instance.taskInstanceId, success = true)
+                    return TaskExecutionResult(executionId = instance.executionId, success = true)
                 }
             }
         )
-        val bulk = TaskInstance(
+        val bulk = TaskExecution(
             executionId = "bulk",
-            jobId = "job",
+            queueId = "job",
             action = TaskAction.Shell("echo task"),
             priority = TaskPriority.BULK
         )

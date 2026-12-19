@@ -30,16 +30,16 @@ class EndToEndSchedulerTest {
         )
         storage.upsertWorker(deadWorkerInfo)
 
-        val stuckTask = TaskInstance(
+        val stuckTask = TaskExecution(
             executionId = "run-x-task-1-1",
             runId = "run-x",
-            jobId = "job-x",
+            queueId = "job-x",
             status = TaskStatus.RUNNING,
             assignedWorkerId = "crashed-worker",
             action = TaskAction.Shell("sleep 10"),
             scheduledAtEpochMs = System.currentTimeMillis()
         )
-        storage.saveTaskInstance(stuckTask)
+        storage.saveExecution(stuckTask)
 
         val coordinator = SchedulerCoordinator(
             coordinatorId = "master-reaper",
@@ -55,7 +55,7 @@ class EndToEndSchedulerTest {
         var taskReclaimed = false
         for (i in 1..40) {
             val w = storage.getWorker("crashed-worker")
-            val t = storage.getTaskInstance("run-x-task-1-1")
+            val t = storage.getExecution("run-x-task-1-1")
             if (w?.status == WorkerStatus.DEAD && t?.status == TaskStatus.RETRYING) {
                 taskReclaimed = true
                 break
@@ -68,7 +68,7 @@ class EndToEndSchedulerTest {
         assertNotNull(updatedWorker)
         assertEquals(WorkerStatus.DEAD, updatedWorker.status)
 
-        val updatedTask = storage.getTaskInstance("run-x-task-1-1")
+        val updatedTask = storage.getExecution("run-x-task-1-1")
         assertNotNull(updatedTask)
         assertEquals(TaskStatus.RETRYING, updatedTask.status)
 
@@ -101,13 +101,13 @@ class EndToEndSchedulerTest {
         )
         statelessWorker.start()
 
-        val task = TaskInstance(executionId = "decoupled-task", jobId = "default", action = TaskAction.Simulate(10))
+        val task = TaskExecution(executionId = "decoupled-task", queueId = "default", action = TaskAction.Simulate(10))
         taskQueue.enqueue(task)
 
         kotlinx.coroutines.withTimeout(5_000) {
-            while (historyStore.getTaskInstance(task.executionId)?.status != TaskStatus.COMPLETED) delay(50)
+            while (historyStore.getExecution(task.executionId)?.status != TaskStatus.COMPLETED) delay(50)
         }
-        val completed = assertNotNull(historyStore.getTaskInstance(task.executionId))
+        val completed = assertNotNull(historyStore.getExecution(task.executionId))
         assertEquals("stateless-worker-1", completed.assignedWorkerId)
 
         statelessWorker.stop()

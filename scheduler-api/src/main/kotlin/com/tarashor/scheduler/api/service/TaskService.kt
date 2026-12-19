@@ -48,14 +48,13 @@ class TaskService(
 
         taskStore.saveTask(normalizedTask)
 
-        // Convert to TaskInstance for execution
-        val execution = normalizedTask.toJobExecution()
-        runHistoryStore.saveTaskInstance(execution)
+        val execution = normalizedTask.toTaskExecution()
+        runHistoryStore.saveExecution(execution)
 
         val outboxEvent = OutboxEvent(
             eventId = UUID.randomUUID().toString(),
             aggregateId = taskId,
-            jobExecution = execution
+            execution = execution
         )
         outboxStore.saveOutboxEvent(outboxEvent)
 
@@ -73,11 +72,11 @@ class TaskService(
 
     suspend fun deleteTask(taskId: String): Boolean {
         val task = taskStore.getTask(taskId) ?: return false
-        if (task.seriesId != null) taskQueue.cancelSeriesRun(task.toJobExecution())
+        if (task.seriesId != null) taskQueue.cancelSeriesRun(task.toTaskExecution())
         val deleted = taskStore.deleteTask(taskId)
         if (deleted) {
             val cancelled = task.copy(status = TaskStatus.CANCELLED)
-            runHistoryStore.saveTaskInstance(cancelled.toJobExecution())
+            runHistoryStore.saveExecution(cancelled.toTaskExecution())
             logger.info("Cancelled/Deleted Cloud Task '$taskId' from queue '${task.queueId}'")
         }
         return deleted
@@ -99,8 +98,8 @@ class TaskService(
             lastError = null
         )
         taskStore.saveTask(forced)
-        val execution = forced.toJobExecution()
-        runHistoryStore.saveTaskInstance(execution)
+        val execution = forced.toTaskExecution()
+        runHistoryStore.saveExecution(execution)
         if (forced.seriesId != null) taskQueue.rescheduleSeriesRun(execution) else taskQueue.enqueue(execution)
         logger.info("Force-run triggered for Cloud Task '$taskId' in queue '${task.queueId}' (dispatched immediately)")
         return forced

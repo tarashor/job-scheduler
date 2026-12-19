@@ -43,6 +43,7 @@ object StorageFactory {
             val dataSource = PostgresDataSourceFactory.createDataSource(pgUrl, pgUser, pgPass, maxPoolSize, poolName)
             try {
                 initializeSharedSchema(dataSource)
+                redisPool.resource.use(::migrateRedisExecutionJson)
                 logger.info("Initialized Redis task queue and PostgreSQL storage for $poolName")
                 val shared = StorageBundle(
                     taskQueue = RedisTaskQueue(redisPool),

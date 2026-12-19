@@ -32,30 +32,76 @@ class PostgresStoresTest {
     }
 
     @Test
-    fun `run history tracks active task instances`() {
-        val task = TaskInstance(
+    fun `run history tracks active task executions`() {
+        val task = TaskExecution(
             executionId = "ti-pg-1",
             runId = "run-pg-1",
-            jobId = "job-pg-1",
+            queueId = "job-pg-1",
             status = TaskStatus.RUNNING,
             action = TaskAction.Shell("echo task"),
             scheduledAtEpochMs = System.currentTimeMillis()
         )
-        runStore.saveTaskInstance(task)
+        runStore.saveExecution(task)
 
-        val active = runStore.findActiveTaskInstances()
+        val active = runStore.findActiveExecutions()
         assertEquals(1, active.size)
-        assertEquals("ti-pg-1", active[0].taskInstanceId)
+        assertEquals("ti-pg-1", active[0].executionId)
 
-        assertEquals(task, runStore.getTaskInstance(task.taskInstanceId))
+        assertEquals(task, runStore.getExecution(task.executionId))
+    }
+
+    @Test
+    fun `startup renames the legacy table and migrates execution and outbox JSON`() {
+        val payload = """{"executionId":"execution-1","jobId":"orders","action":{"type":"Simulate"}}"""
+        dataSource.connection.use { connection ->
+            connection.createStatement().use { statement ->
+                statement.executeUpdate("DELETE FROM scheduler_migrations")
+                statement.execute("ALTER TABLE task_executions RENAME COLUMN execution_id TO instance_id")
+                statement.execute("ALTER TABLE task_executions RENAME COLUMN queue_id TO job_id")
+                statement.execute("ALTER TABLE task_executions RENAME TO task_instances")
+            }
+            connection.prepareStatement(
+                "INSERT INTO task_instances VALUES (?, 'execution-1', 'orders', 'execution-1', 'QUEUED', 0, ?)"
+            ).use { insert ->
+                for (id in 0..256) {
+                    insert.setString(1, "execution-$id")
+                    insert.setString(2, payload)
+                    insert.addBatch()
+                }
+                insert.executeBatch()
+            }
+            connection.prepareStatement(
+                "INSERT INTO outbox_events VALUES (?, 'execution-1', 'PENDING', 0, NULL, ?)"
+            ).use { insert ->
+                for (field in listOf("jobExecution", "taskInstance")) {
+                    insert.setString(1, field)
+                    insert.setString(2, """{"eventId":"$field","aggregateId":"execution-1","$field":$payload}""")
+                    insert.executeUpdate()
+                }
+            }
+        }
+
+        repeat(2) { initializeSharedSchema(dataSource) }
+
+        assertEquals(List(257) { "orders" }, runStore.findActiveExecutions().map { it.queueId })
+        assertEquals(listOf("orders", "orders"), PostgresOutboxStore(dataSource).fetchPendingOutboxEvents().map { it.execution.queueId })
+        dataSource.connection.use { connection ->
+            connection.createStatement().use { statement ->
+                statement.executeQuery("SELECT execution_id, queue_id FROM task_executions WHERE execution_id = 'execution-256'").use {
+                    assertTrue(it.next())
+                    assertEquals("execution-256", it.getString("execution_id"))
+                    assertEquals("orders", it.getString("queue_id"))
+                }
+            }
+        }
     }
 
     @Test
     fun `pending series outbox events survive reopening the database`(@TempDir tempDir: Path) {
-        val task = TaskInstance(
+        val task = TaskExecution(
             executionId = "ti-pg-outbox",
             runId = "run-pg-1",
-            jobId = "job-pg-1",
+            queueId = "job-pg-1",
             action = TaskAction.Shell("echo task"),
             scheduledAtEpochMs = System.currentTimeMillis()
         )
@@ -63,7 +109,7 @@ class PostgresStoresTest {
             eventId = "task-series:evt-pg-1",
             aggregateType = TASK_SERIES_EVENT,
             aggregateId = task.executionId,
-            jobExecution = task,
+            execution = task,
             createdAtEpochMs = 100L
         )
 

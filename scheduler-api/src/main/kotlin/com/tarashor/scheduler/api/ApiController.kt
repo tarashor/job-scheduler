@@ -38,9 +38,9 @@ class ApiController(
     fun getDlq(): List<DeadLetterEntry> = runBlocking { taskQueue.getDlqEntries() }
 
     @PostMapping("/dlq/{id}/retry")
-    fun retryDlq(@PathVariable id: String): ResponseEntity<TaskInstance> = runBlocking {
+    fun retryDlq(@PathVariable id: String): ResponseEntity<TaskExecution> = runBlocking {
         val retried = taskQueue.retryDlqEntry(id) ?: return@runBlocking ResponseEntity.notFound().build()
-        runHistoryStore.saveTaskInstance(retried)
+        runHistoryStore.saveExecution(retried)
         ResponseEntity.ok(retried)
     }
 }

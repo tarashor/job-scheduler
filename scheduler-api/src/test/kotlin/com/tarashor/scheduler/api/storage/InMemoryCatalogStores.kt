@@ -45,14 +45,14 @@ class InMemoryTaskSeriesStore(private val shared: StorageBundle, private val tas
     @Synchronized
     override fun saveSeries(series: TaskSeries): TaskSeries = savedSeries.getOrPut(series.seriesId) {
         series.runs.forEachIndexed { index, task ->
-            val execution = task.toJobExecution()
+            val execution = task.toTaskExecution()
             taskStore.saveTask(task)
-            shared.runHistoryStore.saveTaskInstance(execution)
+            shared.runHistoryStore.saveExecution(execution)
             shared.outboxStore.saveOutboxEvent(OutboxEvent(
                 eventId = "task-series:${series.seriesId}:${index + 1}",
                 aggregateType = TASK_SERIES_EVENT,
                 aggregateId = task.taskId,
-                jobExecution = execution
+                execution = execution
             ))
         }
         series

@@ -28,12 +28,12 @@ class InMemoryOutboxStore : OutboxStore {
 }
 
 class InMemoryRunHistoryStore : RunHistoryStore {
-    private val taskInstances = ConcurrentHashMap<String, TaskInstance>()
+    private val executions = ConcurrentHashMap<String, TaskExecution>()
 
-    override fun saveTaskInstance(instance: TaskInstance) { taskInstances[instance.taskInstanceId] = instance }
-    override fun getTaskInstance(taskInstanceId: String): TaskInstance? = taskInstances[taskInstanceId]
-    override fun findActiveTaskInstances(): List<TaskInstance> =
-        taskInstances.values.filter { it.status in setOf(TaskStatus.QUEUED, TaskStatus.RUNNING, TaskStatus.RETRYING) }
+    override fun saveExecution(instance: TaskExecution) { executions[instance.executionId] = instance }
+    override fun getExecution(executionId: String): TaskExecution? = executions[executionId]
+    override fun findActiveExecutions(): List<TaskExecution> =
+        executions.values.filter { it.status in setOf(TaskStatus.QUEUED, TaskStatus.RUNNING, TaskStatus.RETRYING) }
 }
 
 class InMemoryWorkerRegistry : WorkerRegistry {
