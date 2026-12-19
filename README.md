@@ -61,7 +61,7 @@ flowchart TD
     Client["REST-клієнт або веб-панель"] -->|"HTTP :8080"| Proxy["Nginx · scheduler-api-proxy"]
     Proxy --> API["scheduler-api · репліки"]
 
-    Coord["scheduler-coordinator · репліки (типово 2)"]
+    Coord["scheduler-coordinator · 1 репліка за замовчуванням"]
 
     subgraph Workers["Воркери Compose"]
         W1["scheduler-worker-1 · репліки"]
@@ -142,7 +142,7 @@ sequenceDiagram
 | Мікросервіс | Модуль коду | Сховища в Compose | Стратегія масштабування | Основна відповідальність |
 | :--- | :--- | :--- | :--- | :--- |
 | **`scheduler-api`** | `scheduler-api` | PostgreSQL + Redis | Репліки за Nginx | REST API, веб-панель, створення завдань і серій, перегляд результатів. |
-| **`scheduler-coordinator`** | `scheduler-coordinator` | PostgreSQL + Redis | Активні репліки (типово дві) | Публікація подій серій, відновлення прострочених захоплень і завдань зниклих воркерів. |
+| **`scheduler-coordinator`** | `scheduler-coordinator` | PostgreSQL + Redis | Одна репліка за замовчуванням, друга для резервування | Публікація подій серій, відновлення прострочених захоплень і завдань зниклих воркерів. |
 | **`scheduler-worker`** | `scheduler-worker` | Redis + PostgreSQL | Репліки і слоти виконання | Забір готових завдань, виконання дій, запис статусу в PostgreSQL, heartbeats та ACK у Redis. |
 | **`scheduler-common`** | `scheduler-common` | — | Спільна бібліотека | Доменні моделі, прикладні сервіси, інтерфейси й адаптери сховищ. |
 
@@ -151,7 +151,7 @@ sequenceDiagram
 - **Публікація серій.** Коли клієнт планує п’ять запусків, API зберігає всі п’ять у PostgreSQL разом із подіями Outbox. Координатор читає ці події та ставить запуски в Redis із запланованим часом кожного. Якщо Redis тимчасово недоступний, події залишаються в Outbox для наступної спроби. [Диспетчер Outbox](scheduler-coordinator/src/main/kotlin/com/tarashor/scheduler/outbox/TransactionalOutboxDispatcher.kt)
 - **Відновлення після збою воркера.** Координатор повертає завдання з простроченим лізом захоплення до черги. Якщо воркер перестає надсилати heartbeats, координатор може знайти його активні завдання та застосувати політику повторів. [Цикл відновлення](scheduler-coordinator/src/main/kotlin/com/tarashor/scheduler/coordinator/SchedulerCoordinator.kt)
 
-Для цих операцій достатньо одного координатора. За замовчуванням Compose запускає дві активні репліки, щоб публікація серій і відновлення завдань тривали, якщо одна зупиниться. Якщо зупиняться всі координатори, воркери й далі зможуть забирати готові завдання безпосередньо з Redis. Нові запуски серій в Outbox і покинуті завдання чекатимуть на запуск координатора. [Конфігурація Docker Compose](docker-compose.yml)
+За замовчуванням Compose запускає одного координатора. Для резервування можна запустити другу активну репліку через `--scale scheduler-coordinator=2`. Якщо одна репліка зупиниться, інша продовжить публікувати серії й відновлювати завдання. Якщо зупиняться всі координатори, воркери й далі зможуть забирати готові завдання з Redis, а публікація серій з Outbox і відновлення покинутих завдань чекатимуть на запуск координатора. [Конфігурація Docker Compose](docker-compose.yml)
 
 ---
 
@@ -632,11 +632,11 @@ Compose запускає такі сервіси:
 1. **`redis`** — Redis 7 на порту `6379`. Зберігає пріоритетні черги, лізи захоплень, реєстр воркерів і DLQ.
 2. **`postgres`** — PostgreSQL 16 на порту `5432`. Використовує іменований том `postgres-data` для каталогу, серій, стану виконання та Outbox.
 3. **`scheduler-api`** — репліки REST API та веб-панелі. **`scheduler-api-proxy`** публікує порт `8080` і знаходить репліки через DNS Compose.
-4. **`scheduler-coordinator`** — дві активні репліки за замовчуванням. Кожна отримує власний ID під час запуску. Кількість реплік можна змінювати через `--scale scheduler-coordinator=3`.
+4. **`scheduler-coordinator`** — одна активна репліка за замовчуванням. Для резервування запустіть дві через `--scale scheduler-coordinator=2`. Кожна репліка отримує власний ID під час запуску.
 5. **`scheduler-worker-1` і `scheduler-worker-2`** — воркери з типовою місткістю `4`. Compose задає фіксований ID лише для `scheduler-worker-2`. Для реплік масштабуйте `scheduler-worker-1`.
 
 ```bash
-docker compose up --build --scale scheduler-api=3 --scale scheduler-coordinator=3 --scale scheduler-worker-1=2 -d
+docker compose up --build --scale scheduler-api=3 --scale scheduler-coordinator=2 --scale scheduler-worker-1=2 -d
 ```
 
 Під час першого запуску після переходу з двох окремих сервісів координатора додайте `--remove-orphans`, щоб Compose прибрав контейнери сервісів, яких більше немає в конфігурації.
