@@ -1,7 +1,7 @@
-package com.tarashor.scheduler.api.service
+package com.tarashor.scheduler.api.application
 
-import com.tarashor.scheduler.api.model.*
-import com.tarashor.scheduler.api.storage.inMemoryApiStorage
+import com.tarashor.scheduler.api.domain.*
+import com.tarashor.scheduler.api.fixture.inMemoryApiStorage
 import com.tarashor.scheduler.core.model.TaskStatus
 import kotlinx.coroutines.runBlocking
 import org.junit.jupiter.api.Test

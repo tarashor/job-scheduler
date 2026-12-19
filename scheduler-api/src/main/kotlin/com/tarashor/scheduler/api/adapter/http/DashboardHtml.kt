@@ -1,4 +1,4 @@
-package com.tarashor.scheduler.ui
+package com.tarashor.scheduler.api.adapter.http
 
 object DashboardHtml {
     private val content: String by lazy {

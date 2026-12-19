@@ -1,19 +1,15 @@
-package com.tarashor.scheduler.api.model
+package com.tarashor.scheduler.api.domain
 
 import com.tarashor.scheduler.core.model.TaskAction
 import com.tarashor.scheduler.core.model.TaskExecution
 import com.tarashor.scheduler.core.model.TaskPriority
 import com.tarashor.scheduler.core.model.TaskStatus
-import kotlinx.serialization.SerialName
-import kotlinx.serialization.Serializable
 
 internal const val DEFAULT_TASK_QUEUE = "default"
 internal const val DEFAULT_TASK_MAX_ATTEMPTS = 5
+internal const val DEFAULT_TASK_TARGET_URL = "http://localhost:8080/api/mock/target"
 
-@Serializable
 sealed interface TaskTarget {
-    @Serializable
-    @SerialName("HttpRequest")
     data class HttpRequest(
         val url: String,
         val httpMethod: String = "POST",
@@ -21,12 +17,8 @@ sealed interface TaskTarget {
         val headers: Map<String, String> = emptyMap()
     ) : TaskTarget
 
-    @Serializable
-    @SerialName("Shell")
     data class Shell(val command: String) : TaskTarget
 
-    @Serializable
-    @SerialName("Simulate")
     data class Simulate(
         val durationMs: Long = 500,
         val shouldFail: Boolean = false,
@@ -40,12 +32,11 @@ private fun TaskTarget.toTaskAction(): TaskAction = when (this) {
     is TaskTarget.Simulate -> TaskAction.Simulate(durationMs, shouldFail, message)
 }
 
-@Serializable
 data class TaskSpec(
     val taskId: String = "",
     val queueId: String = DEFAULT_TASK_QUEUE,
     val scheduleTimeEpochMs: Long = System.currentTimeMillis(),
-    val target: TaskTarget = TaskTarget.HttpRequest(url = "http://localhost:8080/api/mock/target"),
+    val target: TaskTarget = TaskTarget.HttpRequest(url = DEFAULT_TASK_TARGET_URL),
     val status: TaskStatus = TaskStatus.QUEUED,
     val attempt: Int = 0,
     val maxAttempts: Int = DEFAULT_TASK_MAX_ATTEMPTS,
@@ -79,13 +70,4 @@ data class TaskSpec(
     )
 }
 
-@Serializable
-data class TaskSeriesRequest(
-    val seriesId: String,
-    val task: TaskSpec,
-    val count: Int,
-    val intervalMs: Long = 0
-)
-
-@Serializable
 data class TaskSeries(val seriesId: String, val runs: List<TaskSpec>)

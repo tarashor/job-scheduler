@@ -1,5 +1,10 @@
-package com.tarashor.scheduler.api.storage
+package com.tarashor.scheduler.api.bootstrap
 
+import com.tarashor.scheduler.api.adapter.postgres.JdbcTaskSeriesStore
+import com.tarashor.scheduler.api.adapter.postgres.PostgresTaskStore
+import com.tarashor.scheduler.api.adapter.postgres.initializeCatalogSchema
+import com.tarashor.scheduler.api.application.port.TaskSeriesStore
+import com.tarashor.scheduler.api.application.port.TaskStore
 import com.tarashor.scheduler.storage.StorageBundle
 import com.tarashor.scheduler.storage.StorageFactory
 

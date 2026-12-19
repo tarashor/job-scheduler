@@ -1,50 +1,56 @@
-package com.tarashor.scheduler.api.storage
+package com.tarashor.scheduler.api.adapter.postgres
 
-import com.tarashor.scheduler.core.model.OutboxEvent
-import com.tarashor.scheduler.api.model.TaskSeries
-import com.tarashor.scheduler.storage.TASK_SERIES_EVENT
+import com.tarashor.scheduler.api.adapter.serialization.TaskSeriesData
+import com.tarashor.scheduler.api.adapter.serialization.toData
+import com.tarashor.scheduler.api.adapter.serialization.toDomain
+import com.tarashor.scheduler.api.application.port.TaskSeriesRun
+import com.tarashor.scheduler.api.application.port.TaskSeriesStore
+import com.tarashor.scheduler.api.domain.TaskSeries
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import java.sql.Connection
 
-interface TaskSeriesStore {
-    fun saveSeries(series: TaskSeries): TaskSeries
-}
-
 internal class JdbcTaskSeriesStore(private val connect: () -> Connection) : TaskSeriesStore {
     private val json = Json { ignoreUnknownKeys = true }
 
-    override fun saveSeries(series: TaskSeries): TaskSeries = connect().use { conn ->
+    override suspend fun saveSeries(seriesId: String, runs: List<TaskSeriesRun>): TaskSeries = withContext(Dispatchers.IO) {
+        connect().use { conn -> saveSeries(conn, seriesId, runs) }
+    }
+
+    private fun saveSeries(conn: Connection, seriesId: String, runs: List<TaskSeriesRun>): TaskSeries {
         conn.autoCommit = false
+        val series = TaskSeries(seriesId, runs.map { it.task })
         try {
             val inserted = conn.prepareStatement(
                 "INSERT INTO cloud_task_series (series_id, json_data) VALUES (?, ?) ON CONFLICT (series_id) DO NOTHING"
             ).use { stmt ->
                 stmt.setString(1, series.seriesId)
-                stmt.setString(2, json.encodeToString(series))
+                stmt.setString(2, json.encodeToString(series.toData()))
                 stmt.executeUpdate() == 1
             }
             val result = if (inserted) {
-                saveRuns(conn, series)
+                saveRuns(conn, runs)
                 series
             } else {
                 conn.prepareStatement("SELECT json_data FROM cloud_task_series WHERE series_id = ?").use { stmt ->
                     stmt.setString(1, series.seriesId)
                     stmt.executeQuery().use { rows ->
                         check(rows.next()) { "Saved series '${series.seriesId}' was not found" }
-                        json.decodeFromString<TaskSeries>(rows.getString(1))
+                        json.decodeFromString<TaskSeriesData>(rows.getString(1)).toDomain()
                     }
                 }
             }
             conn.commit()
-            result
+            return result
         } catch (e: Exception) {
             conn.rollback()
             throw e
         }
     }
 
-    private fun saveRuns(conn: Connection, series: TaskSeries) {
+    private fun saveRuns(conn: Connection, runs: List<TaskSeriesRun>) {
         conn.prepareStatement(
             "INSERT INTO cloud_tasks (task_id, queue_id, status, schedule_time, created_at, json_data) VALUES (?, ?, ?, ?, ?, ?)"
         ).use { tasks ->
@@ -54,20 +60,14 @@ internal class JdbcTaskSeriesStore(private val connect: () -> Connection) : Task
                 conn.prepareStatement(
                     "INSERT INTO outbox_events (event_id, aggregate_id, status, created_at, json_data) VALUES (?, ?, ?, ?, ?)"
                 ).use { outbox ->
-                    for ((index, task) in series.runs.withIndex()) {
-                        val execution = task.toTaskExecution()
-                        val event = OutboxEvent(
-                            eventId = "task-series:${series.seriesId}:${index + 1}",
-                            aggregateType = TASK_SERIES_EVENT,
-                            aggregateId = task.taskId,
-                            execution = execution
-                        )
+                    for ((task, event) in runs) {
+                        val execution = event.execution
                         tasks.setString(1, task.taskId)
                         tasks.setString(2, task.queueId)
                         tasks.setString(3, task.status.name)
                         tasks.setLong(4, task.scheduledAtEpochMs)
                         tasks.setLong(5, task.createdAtEpochMs)
-                        tasks.setString(6, json.encodeToString(task))
+                        tasks.setString(6, json.encodeToString(task.toData()))
                         tasks.addBatch()
 
                         executions.setString(1, execution.executionId)

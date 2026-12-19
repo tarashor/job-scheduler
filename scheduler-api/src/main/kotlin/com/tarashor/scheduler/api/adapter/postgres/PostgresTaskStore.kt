@@ -1,6 +1,10 @@
-package com.tarashor.scheduler.api.storage
+package com.tarashor.scheduler.api.adapter.postgres
 
-import com.tarashor.scheduler.api.model.TaskSpec
+import com.tarashor.scheduler.api.adapter.serialization.TaskData
+import com.tarashor.scheduler.api.adapter.serialization.toData
+import com.tarashor.scheduler.api.adapter.serialization.toDomain
+import com.tarashor.scheduler.api.application.port.TaskStore
+import com.tarashor.scheduler.api.domain.TaskSpec
 import com.tarashor.scheduler.core.model.TaskExecution
 import com.tarashor.scheduler.core.model.TaskStatus
 import com.tarashor.scheduler.storage.initializePostgresSchema
@@ -51,7 +55,7 @@ class PostgresTaskStore(
     """.trimIndent()
 
     private fun readTask(row: ResultSet): TaskSpec {
-        val task = json.decodeFromString<TaskSpec>(row.getString("task_json"))
+        val task = json.decodeFromString<TaskData>(row.getString("task_json")).toDomain()
         val executionJson = row.getString("execution_json") ?: return task
         val execution = json.decodeFromString<TaskExecution>(executionJson)
         return task.copy(
@@ -67,7 +71,7 @@ class PostgresTaskStore(
     }
 
     override fun saveTask(task: TaskSpec) {
-        val payload = json.encodeToString(task)
+        val payload = json.encodeToString(task.toData())
         getConnection().use { conn ->
             conn.prepareStatement(
                 """

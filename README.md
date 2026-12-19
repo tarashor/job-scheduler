@@ -234,7 +234,7 @@ Redis 7
 
 ## 4. Моделі даних та сховища (Де що зберігається)
 
-Моделі виконання й обміну між сервісами визначені у [Models.kt](scheduler-core/src/main/kotlin/com/tarashor/scheduler/core/model/Models.kt), а моделі каталогу й запитів API — у [TaskModels.kt](scheduler-api/src/main/kotlin/com/tarashor/scheduler/api/model/TaskModels.kt). Обидва набори серіалізуються через `kotlinx.serialization`. Більшість SQL-таблиць зберігає ключі для пошуку, а решту моделі — в полі `json_data`.
+Спільні моделі виконання визначені у [Models.kt](scheduler-core/src/main/kotlin/com/tarashor/scheduler/core/model/Models.kt), а моделі каталогу — у [TaskModels.kt](scheduler-api/src/main/kotlin/com/tarashor/scheduler/api/domain/TaskModels.kt). Адаптери API і PostgreSQL перетворюють моделі каталогу на спільний формат JSON через [TaskData.kt](scheduler-api/src/main/kotlin/com/tarashor/scheduler/api/adapter/serialization/TaskData.kt). Більшість SQL-таблиць зберігає ключі для пошуку, а решту моделі — в полі `json_data`.
 
 ### Діаграма сутностей (Entity Relationship Diagram)
 
@@ -314,7 +314,7 @@ erDiagram
 
 ### SQL DDL Схеми таблиць у PostgreSQL
 
-Спільну схему виконань і Outbox ініціалізує [PostgresStores.kt](scheduler-storage/src/main/kotlin/com/tarashor/scheduler/storage/PostgresStores.kt). Таблиці каталогу завдань і серій ініціалізує API через [PostgresCatalogStores.kt](scheduler-api/src/main/kotlin/com/tarashor/scheduler/api/storage/PostgresCatalogStores.kt).
+Спільну схему виконань і Outbox ініціалізує [PostgresStores.kt](scheduler-storage/src/main/kotlin/com/tarashor/scheduler/storage/PostgresStores.kt). Таблиці каталогу завдань і серій ініціалізує API через [PostgresTaskStore.kt](scheduler-api/src/main/kotlin/com/tarashor/scheduler/api/adapter/postgres/PostgresTaskStore.kt).
 
 ```sql
 -- Завдання і прийняті серії повторів
@@ -593,14 +593,14 @@ job-scheduler/
 │       └── outbox/TransactionalOutboxDispatcher.kt
 ├── scheduler-api/                         # REST API й веб-панель
 │   ├── src/main/kotlin/com/tarashor/scheduler/api/
-│   │   ├── TaskController.kt               # Завдання та серії
-│   │   ├── MockTargetController.kt         # Тестова HTTP-ціль
-│   │   ├── ApiController.kt                 # Стан кластера, воркери, DLQ
-│   │   ├── DashboardController.kt
-│   │   ├── model/TaskModels.kt              # Завдання, черги, форми серій
-│   │   ├── service/TaskService.kt          # Подання, читання, Run Now і видалення
-│   │   ├── service/TaskSeriesService.kt    # Планування серій
-│   │   └── storage/                         # Каталог і транзакційний запис серій
+│   │   ├── domain/                         # Моделі завдань і серій
+│   │   ├── application/                    # Планування, Run Now, стан кластера й повтори з DLQ
+│   │   │   └── port/                       # Інтерфейси зберігання каталогу й серій
+│   │   ├── adapter/
+│   │   │   ├── http/                       # REST, веб-панель і тестова HTTP-ціль
+│   │   │   ├── postgres/                   # JDBC-адаптери каталогу й атомарного запису серій
+│   │   │   └── serialization/              # JSON для REST і збережених записів каталогу
+│   │   └── bootstrap/                      # Spring-конфігурація та підключення адаптерів
 │   └── src/main/resources/static/index.html
 └── scheduler-worker/                      # Виконання готових завдань
     └── src/main/kotlin/com/tarashor/scheduler/worker/
@@ -614,6 +614,8 @@ job-scheduler/
         ├── ShellTaskExecutor.kt            # Shell-команди
         └── SimulatedTaskExecutor.kt        # Симуляція
 ```
+
+У `scheduler-api` HTTP-адаптери викликають сценарії застосунку. Сценарії залежать від доменних моделей та інтерфейсів зберігання, а Spring поєднує їх із PostgreSQL і Redis під час запуску.
 
 ---
 

@@ -1,4 +1,4 @@
-package com.tarashor.scheduler.api
+package com.tarashor.scheduler.api.adapter.http
 
 import jakarta.servlet.http.HttpServletRequest
 import org.slf4j.LoggerFactory

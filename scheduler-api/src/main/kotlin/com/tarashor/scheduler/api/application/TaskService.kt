@@ -1,9 +1,9 @@
-package com.tarashor.scheduler.api.service
+package com.tarashor.scheduler.api.application
 
-import com.tarashor.scheduler.api.model.DEFAULT_TASK_MAX_ATTEMPTS
-import com.tarashor.scheduler.api.model.DEFAULT_TASK_QUEUE
-import com.tarashor.scheduler.api.model.TaskSpec
-import com.tarashor.scheduler.api.storage.TaskStore
+import com.tarashor.scheduler.api.domain.DEFAULT_TASK_MAX_ATTEMPTS
+import com.tarashor.scheduler.api.domain.DEFAULT_TASK_QUEUE
+import com.tarashor.scheduler.api.domain.TaskSpec
+import com.tarashor.scheduler.api.application.port.TaskStore
 import com.tarashor.scheduler.core.model.OutboxEvent
 import com.tarashor.scheduler.core.model.TaskStatus
 import com.tarashor.scheduler.queue.TaskQueue

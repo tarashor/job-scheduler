@@ -1,10 +1,10 @@
 package com.tarashor.scheduler.api
 
-import com.tarashor.scheduler.api.model.TaskSeriesRequest
-import com.tarashor.scheduler.api.model.TaskSpec
-import com.tarashor.scheduler.api.model.TaskTarget
-import com.tarashor.scheduler.api.service.TaskSeriesService
-import com.tarashor.scheduler.api.storage.inMemoryApiStorage
+import com.tarashor.scheduler.api.application.ScheduleTaskSeriesCommand
+import com.tarashor.scheduler.api.domain.TaskSpec
+import com.tarashor.scheduler.api.domain.TaskTarget
+import com.tarashor.scheduler.api.application.TaskSeriesService
+import com.tarashor.scheduler.api.fixture.inMemoryApiStorage
 import com.tarashor.scheduler.coordinator.SchedulerCoordinator
 import com.tarashor.scheduler.coordinator.service.DefaultWorkerReconciliationService
 import com.tarashor.scheduler.core.model.TaskStatus
@@ -42,7 +42,7 @@ class TaskSeriesEndToEndTest {
 
         val service = TaskSeriesService(storage.taskSeriesStore)
         val task = TaskSpec(target = TaskTarget.Simulate(durationMs = 10))
-        val series = service.scheduleSeries(TaskSeriesRequest("end-to-end", task, 3, 50))
+        val series = service.scheduleSeries(ScheduleTaskSeriesCommand("end-to-end", task, 3, 50))
 
         kotlinx.coroutines.withTimeout(5_000) {
             while (series.runs.any { shared.runHistoryStore.getExecution(it.taskId)?.status != TaskStatus.COMPLETED }) {

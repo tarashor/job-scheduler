@@ -1,11 +1,8 @@
-package com.tarashor.scheduler.api
+package com.tarashor.scheduler.api.bootstrap
 
-import com.tarashor.scheduler.queue.TaskQueue
-import com.tarashor.scheduler.api.service.TaskSeriesService
-import com.tarashor.scheduler.api.service.TaskService
-import com.tarashor.scheduler.storage.RunHistoryStore
-import com.tarashor.scheduler.api.storage.ApiStorage
-import com.tarashor.scheduler.storage.WorkerRegistry
+import com.tarashor.scheduler.api.application.ClusterService
+import com.tarashor.scheduler.api.application.TaskSeriesService
+import com.tarashor.scheduler.api.application.TaskService
 import kotlinx.serialization.json.Json
 import org.springframework.context.annotation.Bean
 import org.springframework.context.annotation.Configuration
@@ -21,28 +18,22 @@ class ApiConfig : WebMvcConfigurer {
     fun apiStorage(): ApiStorage = ApiStorage.createFromEnv()
 
     @Bean
-    fun runHistoryStore(apiStorage: ApiStorage): RunHistoryStore = apiStorage.shared.runHistoryStore
-
-    @Bean
-    fun workerRegistry(apiStorage: ApiStorage): WorkerRegistry = apiStorage.shared.workerRegistry
-
-    @Bean
-    fun taskQueue(apiStorage: ApiStorage): TaskQueue = apiStorage.shared.taskQueue
-
-    @Bean
-    fun taskService(
-        apiStorage: ApiStorage,
-        runHistoryStore: RunHistoryStore,
-        taskQueue: TaskQueue
-    ): TaskService = TaskService(
+    fun taskService(apiStorage: ApiStorage): TaskService = TaskService(
         taskStore = apiStorage.taskStore,
-        runHistoryStore = runHistoryStore,
+        runHistoryStore = apiStorage.shared.runHistoryStore,
         outboxStore = apiStorage.shared.outboxStore,
-        taskQueue = taskQueue
+        taskQueue = apiStorage.shared.taskQueue
     )
 
     @Bean
     fun taskSeriesService(apiStorage: ApiStorage): TaskSeriesService = TaskSeriesService(apiStorage.taskSeriesStore)
+
+    @Bean
+    fun clusterService(apiStorage: ApiStorage): ClusterService = ClusterService(
+        workerRegistry = apiStorage.shared.workerRegistry,
+        runHistoryStore = apiStorage.shared.runHistoryStore,
+        taskQueue = apiStorage.shared.taskQueue
+    )
 
     override fun configureMessageConverters(converters: MutableList<HttpMessageConverter<*>>) {
         val json = Json {

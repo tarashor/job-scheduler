@@ -1,6 +1,6 @@
-package com.tarashor.scheduler.api.storage
+package com.tarashor.scheduler.api.application.port
 
-import com.tarashor.scheduler.api.model.TaskSpec
+import com.tarashor.scheduler.api.domain.TaskSpec
 import com.tarashor.scheduler.core.model.TaskStatus
 
 /**

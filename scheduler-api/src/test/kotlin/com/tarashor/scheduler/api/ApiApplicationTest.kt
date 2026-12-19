@@ -1,9 +1,10 @@
 package com.tarashor.scheduler.api
 
-import com.tarashor.scheduler.api.storage.ApiStorage
-import com.tarashor.scheduler.api.model.TaskSpec
+import com.tarashor.scheduler.api.bootstrap.ApiStorage
+import com.tarashor.scheduler.api.domain.TaskSpec
 import com.tarashor.scheduler.core.model.TaskAction
 import com.tarashor.scheduler.core.model.TaskExecution
+import com.tarashor.scheduler.core.model.TaskStatus
 import kotlinx.coroutines.runBlocking
 import org.junit.jupiter.api.Test
 import org.springframework.beans.factory.annotation.Autowired
@@ -14,12 +15,13 @@ import org.springframework.http.MediaType
 import org.springframework.test.web.servlet.MockMvc
 import org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*
 import org.springframework.test.web.servlet.result.MockMvcResultMatchers.*
+import kotlin.test.assertEquals
 
 @SpringBootTest
 @AutoConfigureMockMvc
 class ApiApplicationTest {
 
-    @TestBean(methodName = "com.tarashor.scheduler.api.storage.InMemoryCatalogStoresKt#inMemoryApiStorage", enforceOverride = true)
+    @TestBean(methodName = "com.tarashor.scheduler.api.fixture.InMemoryCatalogStoresKt#inMemoryApiStorage", enforceOverride = true)
     private lateinit var apiStorage: ApiStorage
 
     @Autowired
@@ -42,20 +44,28 @@ class ApiApplicationTest {
     }
 
     @Test
-    fun `dead letter entries expose the execution ID`() {
+    fun `dead letter entries expose the execution ID and retry updates history`() {
         val execution = TaskExecution(
             executionId = "failed-execution",
             queueId = "failed-tasks",
             action = TaskAction.Simulate(),
             maxRetries = 1
         )
-        runBlocking {
+        val entry = runBlocking {
             apiStorage.shared.taskQueue.requeueWithBackoff(execution, "Execution failed")
+            apiStorage.shared.taskQueue.getDlqEntries().single { it.execution.executionId == execution.executionId }
         }
 
         mockMvc.perform(get("/api/dlq"))
             .andExpect(status().isOk)
             .andExpect(jsonPath("$[?(@.execution.executionId == 'failed-execution')].execution.queueId").value("failed-tasks"))
+
+        mockMvc.perform(post("/api/dlq/{id}/retry", entry.id))
+            .andExpect(status().isOk)
+            .andExpect(jsonPath("$.executionId").value(execution.executionId))
+            .andExpect(jsonPath("$.status").value("QUEUED"))
+
+        assertEquals(TaskStatus.QUEUED, apiStorage.shared.runHistoryStore.getExecution(execution.executionId)?.status)
     }
 
     @Test

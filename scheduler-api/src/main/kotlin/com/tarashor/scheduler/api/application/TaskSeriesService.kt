@@ -1,18 +1,26 @@
-package com.tarashor.scheduler.api.service
+package com.tarashor.scheduler.api.application
 
-import com.tarashor.scheduler.api.model.DEFAULT_TASK_MAX_ATTEMPTS
-import com.tarashor.scheduler.api.model.DEFAULT_TASK_QUEUE
-import com.tarashor.scheduler.api.model.TaskSeries
-import com.tarashor.scheduler.api.model.TaskSeriesRequest
-import com.tarashor.scheduler.api.storage.TaskSeriesStore
+import com.tarashor.scheduler.api.domain.DEFAULT_TASK_MAX_ATTEMPTS
+import com.tarashor.scheduler.api.domain.DEFAULT_TASK_QUEUE
+import com.tarashor.scheduler.api.domain.TaskSeries
+import com.tarashor.scheduler.api.domain.TaskSpec
+import com.tarashor.scheduler.api.application.port.TaskSeriesRun
+import com.tarashor.scheduler.api.application.port.TaskSeriesStore
+import com.tarashor.scheduler.core.model.OutboxEvent
 import com.tarashor.scheduler.core.model.TaskStatus
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
+import com.tarashor.scheduler.storage.TASK_SERIES_EVENT
+
+data class ScheduleTaskSeriesCommand(
+    val seriesId: String,
+    val task: TaskSpec,
+    val count: Int,
+    val intervalMs: Long = 0
+)
 
 class TaskSeriesService(
     private val taskSeriesStore: TaskSeriesStore
 ) {
-    suspend fun scheduleSeries(request: TaskSeriesRequest): TaskSeries = withContext(Dispatchers.IO) {
+    suspend fun scheduleSeries(request: ScheduleTaskSeriesCommand): TaskSeries {
         require(request.seriesId.matches(Regex("[A-Za-z0-9_-]{1,64}"))) { "Invalid series ID" }
         require(request.count in 1..100) { "Number of runs must be between 1 and 100" }
         require(request.intervalMs >= 0 && (request.count == 1 || request.intervalMs > 0)) { "Repeat interval must be positive" }
@@ -30,7 +38,7 @@ class TaskSeriesService(
 
         val runs = List(request.count) { index ->
             val scheduledAt = firstRun + index * request.intervalMs
-            request.task.copy(
+            val task = request.task.copy(
                 taskId = "$prefix-${index + 1}",
                 queueId = DEFAULT_TASK_QUEUE,
                 scheduleTimeEpochMs = scheduledAt,
@@ -47,7 +55,15 @@ class TaskSeriesService(
                 lastError = null,
                 seriesId = request.seriesId
             )
+            val execution = task.toTaskExecution()
+            val event = OutboxEvent(
+                eventId = "task-series:${request.seriesId}:${index + 1}",
+                aggregateType = TASK_SERIES_EVENT,
+                aggregateId = execution.executionId,
+                execution = execution
+            )
+            TaskSeriesRun(task, event)
         }
-        taskSeriesStore.saveSeries(TaskSeries(request.seriesId, runs))
+        return taskSeriesStore.saveSeries(request.seriesId, runs)
     }
 }

@@ -1,4 +1,4 @@
-package com.tarashor.scheduler.api.dto
+package com.tarashor.scheduler.api.adapter.http
 
 import kotlinx.serialization.Serializable
 
