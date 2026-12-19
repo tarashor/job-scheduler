@@ -13,6 +13,7 @@ import kotlinx.coroutines.withTimeout
 import org.junit.jupiter.api.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
+import kotlin.time.Duration
 
 class ScheduledTaskPrecisionTest {
 
@@ -69,7 +70,7 @@ class ScheduledTaskPrecisionTest {
             workerRegistry = InMemorySchedulerStorage(),
             runHistoryStore = InMemorySchedulerStorage(),
             taskRunner = object : TaskRunner {
-                override suspend fun execute(instance: TaskInstance, timeoutMs: Long): TaskExecutionResult {
+                override suspend fun execute(instance: TaskInstance, timeout: Duration): TaskExecutionResult {
                     starts.send(ActionStart(instance.executionId, System.currentTimeMillis()))
                     return TaskExecutionResult(taskInstanceId = instance.executionId, success = true)
                 }

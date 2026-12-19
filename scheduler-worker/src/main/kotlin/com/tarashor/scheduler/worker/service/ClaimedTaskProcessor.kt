@@ -7,6 +7,7 @@ import com.tarashor.scheduler.storage.RunHistoryStore
 import com.tarashor.scheduler.worker.TaskExecutionResult
 import com.tarashor.scheduler.worker.TaskRunner
 import org.slf4j.LoggerFactory
+import kotlin.time.Duration.Companion.seconds
 
 internal class ClaimedTaskProcessor(
     private val workerId: String,
@@ -35,8 +36,7 @@ internal class ClaimedTaskProcessor(
         logger.info("Worker '$workerId' executing task '${runningTask.taskInstanceId}' (Attempt ${runningTask.attempt})")
 
         val result = try {
-            val timeoutMs = 30_000L // Default timeout, can be customized per task
-            taskRunner.execute(runningTask, timeoutMs)
+            taskRunner.execute(runningTask, timeout = 30.seconds)
         } catch (e: Exception) {
             logger.error("Unexpected exception processing task '${runningTask.taskInstanceId}'", e)
             TaskExecutionResult(

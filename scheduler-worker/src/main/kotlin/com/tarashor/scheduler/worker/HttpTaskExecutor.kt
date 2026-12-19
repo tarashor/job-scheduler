@@ -9,15 +9,17 @@ import java.net.URI
 import java.net.http.HttpClient
 import java.net.http.HttpRequest
 import java.net.http.HttpResponse
-import java.time.Duration
+import kotlin.time.Duration
+import kotlin.time.Duration.Companion.seconds
+import kotlin.time.toJavaDuration
 
 internal class HttpTaskExecutor(private val mockTargetUrl: String?) {
     private val logger = LoggerFactory.getLogger(HttpTaskExecutor::class.java)
     private val httpClient: HttpClient = HttpClient.newBuilder()
-        .connectTimeout(Duration.ofSeconds(10))
+        .connectTimeout(10.seconds.toJavaDuration())
         .build()
 
-    suspend fun execute(instance: TaskInstance, action: JobAction.Http, timeoutMs: Long): TaskExecutionResult =
+    suspend fun execute(instance: TaskInstance, action: JobAction.Http, timeout: Duration): TaskExecutionResult =
         withContext(Dispatchers.IO) {
             // The dashboard's bundled mock target lives in the API container when using Compose.
             val url = if (mockTargetUrl != null && action.url == "http://localhost:8080/api/mock/target") {
@@ -29,7 +31,7 @@ internal class HttpTaskExecutor(private val mockTargetUrl: String?) {
             try {
                 val requestBuilder = HttpRequest.newBuilder()
                     .uri(URI.create(url))
-                    .timeout(Duration.ofMillis(timeoutMs))
+                    .timeout(timeout.toJavaDuration())
 
                 action.headers.forEach { (k, v) -> requestBuilder.header(k, v) }
 

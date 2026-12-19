@@ -17,6 +17,7 @@ import org.springframework.test.context.bean.override.convention.TestBean
 import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
+import kotlin.time.Duration
 
 @SpringBootTest
 class WorkerApplicationTest {
@@ -48,7 +49,7 @@ class WorkerApplicationTest {
             runHistoryStore = InMemorySchedulerStorage(),
             urgentReservedSlots = 1,
             taskRunner = object : TaskRunner {
-                override suspend fun execute(instance: TaskInstance, timeoutMs: Long): TaskExecutionResult {
+                override suspend fun execute(instance: TaskInstance, timeout: Duration): TaskExecutionResult {
                     when (instance.priority) {
                         TaskPriority.BULK -> {
                             if (!bulkStarted.complete(Unit)) secondBulkStarted.complete(Unit)
