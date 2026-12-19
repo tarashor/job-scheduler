@@ -1,7 +1,6 @@
 package com.tarashor.scheduler.api
 
 import com.tarashor.scheduler.queue.TaskQueue
-import com.tarashor.scheduler.api.service.QueueService
 import com.tarashor.scheduler.api.service.TaskSeriesService
 import com.tarashor.scheduler.api.service.TaskService
 import com.tarashor.scheduler.storage.RunHistoryStore
@@ -31,16 +30,11 @@ class ApiConfig : WebMvcConfigurer {
     fun taskQueue(apiStorage: ApiStorage): TaskQueue = apiStorage.shared.taskQueue
 
     @Bean
-    fun queueService(apiStorage: ApiStorage): QueueService = QueueService(apiStorage.queueStore, apiStorage.taskStore)
-
-    @Bean
     fun taskService(
         apiStorage: ApiStorage,
-        queueService: QueueService,
         runHistoryStore: RunHistoryStore,
         taskQueue: TaskQueue
     ): TaskService = TaskService(
-        queueService = queueService,
         taskStore = apiStorage.taskStore,
         runHistoryStore = runHistoryStore,
         outboxStore = apiStorage.shared.outboxStore,
@@ -48,8 +42,7 @@ class ApiConfig : WebMvcConfigurer {
     )
 
     @Bean
-    fun taskSeriesService(apiStorage: ApiStorage, queueService: QueueService): TaskSeriesService =
-        TaskSeriesService(queueService, apiStorage.taskSeriesStore)
+    fun taskSeriesService(apiStorage: ApiStorage): TaskSeriesService = TaskSeriesService(apiStorage.taskSeriesStore)
 
     override fun configureMessageConverters(converters: MutableList<HttpMessageConverter<*>>) {
         val json = Json {

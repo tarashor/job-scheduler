@@ -7,49 +7,8 @@ import com.tarashor.scheduler.core.model.TaskStatus
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 
-@Serializable
-enum class QueueState {
-    RUNNING,
-    PAUSED,
-    DISABLED
-}
-
-@Serializable
-data class RateLimits(
-    val maxDispatchesPerSecond: Double = 50.0,
-    val maxConcurrentDispatches: Int = 10,
-    val maxBurstSize: Int = 100
-)
-
-@Serializable
-data class RetryConfig(
-    val maxAttempts: Int = 5,
-    val minBackoffMs: Long = 1_000L,
-    val maxBackoffMs: Long = 300_000L,
-    val maxDoublings: Int = 4,
-    val maxRetryDurationMs: Long = 86_400_000L
-)
-
-@Serializable
-data class QueueSpec(
-    val queueId: String,
-    val state: QueueState = QueueState.RUNNING,
-    val rateLimits: RateLimits = RateLimits(),
-    val retryConfig: RetryConfig = RetryConfig(),
-    val createdAtEpochMs: Long = System.currentTimeMillis()
-)
-
-@Serializable
-data class QueueStats(
-    val queueId: String,
-    val state: QueueState,
-    val pendingTaskCount: Int = 0,
-    val runningTaskCount: Int = 0,
-    val completedTaskCount: Int = 0,
-    val failedTaskCount: Int = 0,
-    val rateLimits: RateLimits = RateLimits(),
-    val retryConfig: RetryConfig = RetryConfig()
-)
+internal const val DEFAULT_TASK_QUEUE = "default"
+internal const val DEFAULT_TASK_MAX_ATTEMPTS = 5
 
 @Serializable
 sealed interface TaskTarget {
@@ -84,12 +43,12 @@ private fun TaskTarget.toTaskAction(): TaskAction = when (this) {
 @Serializable
 data class TaskSpec(
     val taskId: String = "",
-    val queueId: String = "default",
+    val queueId: String = DEFAULT_TASK_QUEUE,
     val scheduleTimeEpochMs: Long = System.currentTimeMillis(),
     val target: TaskTarget = TaskTarget.HttpRequest(url = "http://localhost:8080/api/mock/target"),
     val status: TaskStatus = TaskStatus.QUEUED,
     val attempt: Int = 0,
-    val maxAttempts: Int = 5,
+    val maxAttempts: Int = DEFAULT_TASK_MAX_ATTEMPTS,
     val createdAtEpochMs: Long = System.currentTimeMillis(),
     val scheduledAtEpochMs: Long = scheduleTimeEpochMs,
     val dispatchedAtEpochMs: Long? = null,

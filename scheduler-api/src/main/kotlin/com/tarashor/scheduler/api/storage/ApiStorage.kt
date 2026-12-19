@@ -5,7 +5,6 @@ import com.tarashor.scheduler.storage.StorageFactory
 
 class ApiStorage(
     val shared: StorageBundle,
-    val queueStore: QueueStore,
     val taskStore: TaskStore,
     val taskSeriesStore: TaskSeriesStore
 ) : AutoCloseable {
@@ -19,7 +18,6 @@ class ApiStorage(
                 initializeCatalogSchema(database)
                 return ApiStorage(
                     shared = runtime.shared,
-                    queueStore = PostgresQueueStore(database),
                     taskStore = PostgresTaskStore(database),
                     taskSeriesStore = JdbcTaskSeriesStore { database.connection }
                 )

@@ -209,8 +209,6 @@ Redis 7
 ### Керування паралельністю воркерів
 
 - У Compose паралельність задає `WORKER_CAPACITY`, типово `4` слоти на репліку. `WORKER_URGENT_SLOTS` резервує частину слотів для `URGENT`, типово `0`. Спільні слоти беруть завдання всіх пріоритетів.
-- API зберігає й повертає поля `rateLimits` для сумісності. Паралельність виконання визначають слоти воркерів.
-- `Pause` і `Resume` оновлюють стан у каталозі черг. `Purge` видаляє записи очікуваних завдань із каталогу. Pull-цикл Compose працює окремо від цих операцій над каталогом.
 
 ---
 
@@ -244,7 +242,6 @@ Redis 7
 
 ```mermaid
 erDiagram
-    QUEUE_SPEC ||--o{ TASK_SPEC : "логічна черга"
     TASK_SERIES o|--|{ TASK_SPEC : "запуски серії"
     TASK_SPEC ||--|| TASK_TARGET : "HTTP, Shell або симуляція"
     TASK_SPEC ||--o| TASK_EXECUTION : "стан виконання"
@@ -284,11 +281,9 @@ erDiagram
 
 #### 1. Моделі Google Cloud Tasks
 
-- **`QueueSpec`** — ідентифікатор, стан і метадані логічної черги. `rateLimits` і `retryConfig` доступні у відповідях API.
 - **`TaskSpec`** — ID, логічна черга, опціональний `seriesId`, запланований час, `priority`, ціль, стан і номер спроби. `scheduleTimeEpochMs` задає початковий час, а `scheduledAtEpochMs` відображає час поточної спроби.
 - **`TaskTarget`** — `HttpRequest`, `Shell` або `Simulate`. Для HTTP команда воркера бере метод, тіло й заголовки з цілі. Shell-команда виконується середовищем воркера.
 - **`TaskSeriesRequest`** — `seriesId`, шаблон `task`, кількість запусків `count` та `intervalMs`. **`TaskSeries`** повертає згенеровані запуски.
-- **`QueueStats`** — стан черги й лічильники за станами. Для агрегування сервіс бере до 1000 завдань черги.
 
 #### 2. Моделі черги виконання та історії
 
@@ -309,7 +304,7 @@ erDiagram
 | :--- | :--- | :--- | :--- |
 | Готові й захоплені завдання | ZSET та хеші `scheduler:queue:*` | — | Redis Lua за часом і пріоритетом |
 | `TaskExecution`, стан виконання | — | `task_executions` | Пошук за `execution_id` і читання разом із `cloud_tasks` |
-| `QueueSpec` і `TaskSpec` | — | `queues` і `cloud_tasks` | Точкове читання та список завдань за чергою й станом |
+| `TaskSpec` | — | `cloud_tasks` | Точкове читання та список завдань за станом |
 | `TaskSeries` | Маркери доставки запусків | `cloud_task_series` | Повторний запит за `seriesId` повертає збережений план |
 | `OutboxEvent` | — | `outbox_events` | Координатор опитує `PENDING` для серій, API підтверджує доставку разових завдань |
 | `WorkerInfo` | `scheduler:workers` | — | Періодичні heartbeats |
@@ -319,18 +314,10 @@ erDiagram
 
 ### SQL DDL Схеми таблиць у PostgreSQL
 
-Спільну схему виконань і Outbox ініціалізує [PostgresStores.kt](scheduler-storage/src/main/kotlin/com/tarashor/scheduler/storage/PostgresStores.kt). Таблиці каталогу завдань, черг і серій ініціалізує API через [PostgresCatalogStores.kt](scheduler-api/src/main/kotlin/com/tarashor/scheduler/api/storage/PostgresCatalogStores.kt).
+Спільну схему виконань і Outbox ініціалізує [PostgresStores.kt](scheduler-storage/src/main/kotlin/com/tarashor/scheduler/storage/PostgresStores.kt). Таблиці каталогу завдань і серій ініціалізує API через [PostgresCatalogStores.kt](scheduler-api/src/main/kotlin/com/tarashor/scheduler/api/storage/PostgresCatalogStores.kt).
 
 ```sql
--- 1. Каталог черг
-CREATE TABLE IF NOT EXISTS queues (
-    queue_id VARCHAR(255) PRIMARY KEY,
-    state VARCHAR(50) NOT NULL,
-    json_data TEXT NOT NULL,
-    created_at BIGINT NOT NULL
-);
-
--- 2. Завдання і прийняті серії повторів
+-- Завдання і прийняті серії повторів
 CREATE TABLE IF NOT EXISTS cloud_tasks (
     task_id VARCHAR(255) PRIMARY KEY,
     queue_id VARCHAR(255) NOT NULL,
@@ -506,7 +493,7 @@ flowchart LR
     Worker["Воркери · WorkerRunHistoryPool"]
 
     subgraph SharedPG["Спільний PostgreSQL 16"]
-        Tasks["queues · cloud_tasks · cloud_task_series"]
+        Tasks["cloud_tasks · cloud_task_series"]
         History["task_executions"]
         Events["outbox_events"]
     end
@@ -606,13 +593,11 @@ job-scheduler/
 │       └── outbox/TransactionalOutboxDispatcher.kt
 ├── scheduler-api/                         # REST API й веб-панель
 │   ├── src/main/kotlin/com/tarashor/scheduler/api/
-│   │   ├── QueueController.kt              # Керування чергами
 │   │   ├── TaskController.kt               # Завдання та серії
 │   │   ├── MockTargetController.kt         # Тестова HTTP-ціль
 │   │   ├── ApiController.kt                 # Стан кластера, воркери, DLQ
 │   │   ├── DashboardController.kt
 │   │   ├── model/TaskModels.kt              # Завдання, черги, форми серій
-│   │   ├── service/QueueService.kt         # Каталог і статистика черг
 │   │   ├── service/TaskService.kt          # Подання, читання, Run Now і видалення
 │   │   ├── service/TaskSeriesService.kt    # Планування серій
 │   │   └── storage/                         # Каталог і транзакційний запис серій
@@ -712,83 +697,12 @@ WORKER_ID=worker-alpha ./gradlew :scheduler-worker:bootRun
 
 Відкрийте [http://localhost:8080/](http://localhost:8080/).
 
-- **Queues & Delayed Tasks** показує стани черг, лічильники та спільний список завдань. У формі **Enqueue Task** задаються HTTP або Shell-дія, пріоритет, затримка першого запуску, кількість запусків та інтервал. Кожен запуск серії має окремий рядок і дату старту. Кнопки **Run Now** та **Cancel** використовують ID завдання. **Quick Test Task** надсилає завдання на вбудований mock-ендпоінт.
+- **Tasks** показує заплановані завдання та їхній стан. У формі **Enqueue Task** задаються HTTP або Shell-дія, пріоритет, затримка першого запуску, кількість запусків та інтервал. Кожен запуск серії має окремий рядок і дату старту. Кнопки **Run Now** та **Cancel** використовують ID завдання. **Quick Test Task** надсилає завдання на вбудований mock-ендпоінт.
 - **Cluster & DLQ** показує стан воркерів, їхню місткість, навантаження й записи DLQ. Звідси можна поставити невдале завдання в чергу повторно.
 
 ---
 
 ## 8. Повний довідник REST API (з прикладами cURL)
-
-### Черги завдань: Queues API
-
-Ці ендпоінти керують каталогом логічних черг. Нові завдання та серії належать до логічної черги `default`, а внутрішню чергу виконання визначає пріоритет. Дії над завданнями використовують маршрути `/api/tasks` та ID завдання. Каталог окремо підтримує `GET /api/queues/{queueId}` і `DELETE /api/queues/{queueId}`.
-
-#### 1. Список усіх черг та їхня статистика
-
-```bash
-curl -fsS http://localhost:8080/api/queues | jq
-```
-
-```json
-[
-  {
-    "queueId": "default",
-    "state": "RUNNING",
-    "pendingTaskCount": 0,
-    "runningTaskCount": 0,
-    "completedTaskCount": 5,
-    "failedTaskCount": 0,
-    "rateLimits": {
-      "maxDispatchesPerSecond": 50.0,
-      "maxConcurrentDispatches": 10,
-      "maxBurstSize": 100
-    },
-    "retryConfig": {
-      "maxAttempts": 5,
-      "minBackoffMs": 1000,
-      "maxBackoffMs": 300000,
-      "maxDoublings": 4,
-      "maxRetryDurationMs": 86400000
-    }
-  }
-]
-```
-
-#### 2. Створення черги за назвою
-
-```bash
-curl -fsS -X POST http://localhost:8080/api/queues \
-  -H 'Content-Type: application/json' \
-  -d '{"queueId": "email-notifications"}'
-```
-
-Запит приймає `queueId` і використовує типові метадані. Пропускну здатність Compose регулюють кількість реплік і слоти воркерів.
-
-#### 3. Призупинення черги (Pause)
-
-Оновлює стан запису черги на `PAUSED`. У Compose pull-цикл бере готові завдання безпосередньо з Redis, орієнтуючись на запланований час і вільні слоти.
-
-```bash
-curl -fsS -X POST http://localhost:8080/api/queues/email-notifications/pause
-```
-
-#### 4. Відновлення черги (Resume)
-
-Оновлює стан запису черги на `RUNNING`.
-
-```bash
-curl -fsS -X POST http://localhost:8080/api/queues/email-notifications/resume
-```
-
-#### 5. Очищення черги (Purge)
-
-Видаляє записи очікуваних завдань із каталогу й повертає `purgedTaskCount`. Дія обмежена каталогом. Воркери можуть виконати завдання, яке вже було поставлене в Redis.
-
-```bash
-curl -fsS -X POST http://localhost:8080/api/queues/email-notifications/purge
-```
-
----
 
 ### Відкладені та миттєві завдання: Tasks API
 
@@ -861,7 +775,7 @@ curl -fsS -X POST http://localhost:8080/api/tasks/series \
 curl -fsS 'http://localhost:8080/api/tasks?status=COMPLETED' | jq
 ```
 
-`GET /api/tasks` повертає до 100 завдань із усіх логічних черг, починаючи з найновіших. Параметр `status` необов’язковий.
+`GET /api/tasks` повертає до 100 завдань із каталогу, починаючи з найновіших. Параметр `status` необов’язковий.
 
 #### 4. Отримання інформації про конкретне завдання
 
@@ -928,7 +842,7 @@ curl -fsS -X POST http://localhost:8080/api/mock/target \
 
 | Тестовий клас | Що перевіряється |
 | :--- | :--- |
-| **`TaskAndQueueServiceTest`** | Каталог черг, створення, дедуплікація, Run Now і видалення на in-memory сховищі. |
+| **`TaskServiceTest`** | Створення, дедуплікація, Run Now і видалення на in-memory сховищі. |
 | **`TaskQueueAndDLQTest`** | Пріоритети, повтори, DLQ, відновлення прострочених захоплень та захист від застарілого ACK. |
 | **`PostgresStoresTest`** | Історія виконання та збереження Outbox після повторного відкриття тестової бази. |
 | **`PostgresCatalogStoresTest`** | Каталог черг і завдань, атомарність запису серії й повторне подання того самого плану. |

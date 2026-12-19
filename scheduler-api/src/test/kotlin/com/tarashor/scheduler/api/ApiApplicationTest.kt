@@ -2,7 +2,6 @@ package com.tarashor.scheduler.api
 
 import com.tarashor.scheduler.api.storage.ApiStorage
 import com.tarashor.scheduler.api.model.TaskSpec
-import com.tarashor.scheduler.api.service.TaskService
 import com.tarashor.scheduler.core.model.TaskAction
 import com.tarashor.scheduler.core.model.TaskExecution
 import kotlinx.coroutines.runBlocking
@@ -25,9 +24,6 @@ class ApiApplicationTest {
 
     @Autowired
     private lateinit var mockMvc: MockMvc
-
-    @Autowired
-    private lateinit var taskService: TaskService
 
     @Test
     fun `health reports queue metrics without leader state`() {
@@ -98,9 +94,7 @@ class ApiApplicationTest {
     fun `existing tasks in named queues are accessible by task ID`() {
         val taskId = "existing-named-queue-task"
         val queueId = "existing-queue"
-        runBlocking {
-            taskService.createTask(queueId, TaskSpec(taskId = taskId))
-        }
+        apiStorage.taskStore.saveTask(TaskSpec(taskId = taskId, queueId = queueId))
 
         mockMvc.perform(get("/api/tasks"))
             .andExpect(status().isOk)
@@ -155,45 +149,7 @@ class ApiApplicationTest {
     }
 
     @Test
-    fun `queue catalog and HTTP target endpoints remain available`() {
-        // 1. Create a queue by name and accept older payloads with server defaults.
-        mockMvc.perform(
-            post("/api/queues")
-                .contentType(MediaType.APPLICATION_JSON)
-                .content("""{"queueId":"email-notifications"}""")
-        )
-            .andExpect(status().isCreated)
-            .andExpect(jsonPath("$.queueId").value("email-notifications"))
-
-        val legacyQueuePayload = """
-            {
-              "queueId": "legacy-client-queue",
-              "rateLimits": {
-                "maxDispatchesPerSecond": 15.0,
-                "maxConcurrentDispatches": 3
-              },
-              "retryConfig": {
-                "maxAttempts": 4
-              }
-            }
-        """.trimIndent()
-
-        mockMvc.perform(
-            post("/api/queues")
-                .contentType(MediaType.APPLICATION_JSON)
-                .content(legacyQueuePayload)
-        )
-            .andExpect(status().isCreated)
-            .andExpect(jsonPath("$.queueId").value("legacy-client-queue"))
-            .andExpect(jsonPath("$.rateLimits.maxDispatchesPerSecond").value(50.0))
-            .andExpect(jsonPath("$.retryConfig.maxAttempts").value(5))
-
-        // 2. List queues
-        mockMvc.perform(get("/api/queues"))
-            .andExpect(status().isOk)
-            .andExpect(jsonPath("$[?(@.queueId == 'email-notifications')]").exists())
-
-        // 3. Create task with HTTP target
+    fun `HTTP tasks can be scheduled without queue setup`() {
         val taskPayload = """
             {
               "taskId": "welcome-email-user-123",
@@ -216,17 +172,6 @@ class ApiApplicationTest {
             .andExpect(jsonPath("$.queueId").value("default"))
             .andExpect(jsonPath("$.status").value("QUEUED"))
 
-        // 4. Pause queue
-        mockMvc.perform(post("/api/queues/email-notifications/pause"))
-            .andExpect(status().isOk)
-            .andExpect(jsonPath("$.state").value("PAUSED"))
-
-        // 5. Resume queue
-        mockMvc.perform(post("/api/queues/email-notifications/resume"))
-            .andExpect(status().isOk)
-            .andExpect(jsonPath("$.state").value("RUNNING"))
-
-        // 6. Test Mock Target
         mockMvc.perform(
             post("/api/mock/target")
                 .contentType(MediaType.APPLICATION_JSON)
@@ -237,7 +182,10 @@ class ApiApplicationTest {
     }
 
     @Test
-    fun `queue-specific task routes are retired`() {
+    fun `queue management and queue-specific task routes are retired`() {
+        mockMvc.perform(get("/api/queues")).andExpect(status().isNotFound)
+        mockMvc.perform(post("/api/queues").contentType(MediaType.APPLICATION_JSON).content("{}"))
+            .andExpect(status().isNotFound)
         val tasks = "/api/queues/default/tasks"
         val task = "$tasks/retired-route-task"
         mockMvc.perform(get(tasks)).andExpect(status().isNotFound)

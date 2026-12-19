@@ -46,9 +46,9 @@
         
         .status-badge { display: inline-block; padding: 3px 8px; border-radius: 4px; font-size: 11px; font-weight: 600; text-transform: uppercase; font-family: 'JetBrains Mono', monospace; }
         .status-RUNNING, .status-HEALTHY, .status-COMPLETED { background: rgba(63, 185, 80, 0.15); color: var(--accent-green); }
-        .status-PAUSED, .status-SUSPECT, .status-RETRYING { background: rgba(210, 153, 34, 0.15); color: var(--accent-amber); }
+        .status-SUSPECT, .status-RETRYING { background: rgba(210, 153, 34, 0.15); color: var(--accent-amber); }
         .status-QUEUED, .status-SCHEDULED, .status-READY { background: rgba(88, 166, 255, 0.15); color: var(--accent-blue); }
-        .status-FAILED, .status-DEAD, .status-DISABLED { background: rgba(248, 81, 73, 0.15); color: var(--accent-red); }
+        .status-FAILED, .status-DEAD { background: rgba(248, 81, 73, 0.15); color: var(--accent-red); }
         .status-DEAD_LETTER, .status-DRAINING { background: rgba(188, 140, 255, 0.15); color: var(--accent-purple); }
 
         button { background: var(--accent-blue); color: #fff; border: none; padding: 7px 14px; border-radius: 6px; font-weight: 600; cursor: pointer; font-size: 13px; transition: opacity 0.2s; }
@@ -95,10 +95,6 @@
 
         <div class="grid">
             <div class="card">
-                <h3>Active Queues</h3>
-                <div class="stat" style="color: var(--accent-blue);" id="statQueues">-</div>
-            </div>
-            <div class="card">
                 <h3>Queued / Delayed Tasks</h3>
                 <div class="stat" style="color: var(--accent-amber);" id="statQueue">-</div>
             </div>
@@ -113,40 +109,20 @@
         </div>
 
         <div class="tabs">
-            <button class="tab-btn active" onclick="switchTab('cloud-tasks')">⚡ Queues & Delayed Tasks</button>
+            <button class="tab-btn active" onclick="switchTab('cloud-tasks')">⚡ Tasks</button>
             <button class="tab-btn" onclick="switchTab('cluster')">🖥️ Cluster & DLQ</button>
         </div>
 
         <!-- ============================================================== -->
-        <!-- TAB 1: TASK QUEUES -->
+        <!-- TAB 1: TASKS -->
         <!-- ============================================================== -->
         <div id="tab-cloud-tasks" class="tab-content active">
             <div class="section-header">
-                <h2>Task Queues</h2>
+                <h2>Tasks</h2>
                 <div style="display: flex; gap: 8px;">
                     <button onclick="openCreateTaskModal()" class="btn-success">+ Enqueue Task</button>
                     <button onclick="sendQuickTestTask()" class="btn-sm btn-secondary">⚡ Quick Test Task</button>
                 </div>
-            </div>
-            <div class="card" style="padding: 0; overflow-x: auto; margin-bottom: 24px;">
-                <table>
-                    <thead>
-                        <tr>
-                            <th>Queue ID</th>
-                            <th>State</th>
-                            <th>Pending</th>
-                            <th>Running</th>
-                            <th>Completed</th>
-                            <th>Failed</th>
-                            <th>Operations</th>
-                        </tr>
-                    </thead>
-                    <tbody id="queuesBody"><tr><td colspan="7" style="text-align:center;">Loading queues...</td></tr></tbody>
-                </table>
-            </div>
-
-            <div class="section-header">
-                <h2>Tasks & Delayed Executions</h2>
             </div>
             <div class="card" style="padding: 0; overflow-x: auto;">
                 <table>
@@ -358,13 +334,7 @@
                 document.getElementById('statDlq').textContent = health.dlqSize;
             }
 
-            const [queues, tasks] = await Promise.all([fetchJson('/api/queues'), fetchJson('/api/tasks')]);
-            if (queues) {
-                document.getElementById('statQueues').textContent = queues.length;
-                renderQueues(queues);
-            } else {
-                showTableError('queuesBody', 'Could not load queues.');
-            }
+            const tasks = await fetchJson('/api/tasks');
             if (tasks) {
                 renderTasks(tasks);
             } else {
@@ -384,35 +354,6 @@
             if (dlq) {
                 renderDlq(dlq);
             }
-        }
-
-        function renderQueues(queues) {
-            const tbody = document.getElementById('queuesBody');
-            if (queues.length === 0) {
-                tbody.innerHTML = '<tr><td colspan="7" style="text-align:center; color: var(--text-secondary);">No queues found</td></tr>';
-                return;
-            }
-            tbody.innerHTML = queues.map(q => {
-                const isPaused = q.state === 'PAUSED';
-                return `
-                    <tr>
-                        <td><strong><code>${q.queueId}</code></strong></td>
-                        <td><span class="status-badge status-${q.state}">${q.state}</span></td>
-                        <td style="color: var(--accent-blue); font-weight: 600;">${q.pendingTaskCount}</td>
-                        <td style="color: var(--accent-amber); font-weight: 600;">${q.runningTaskCount}</td>
-                        <td style="color: var(--accent-green); font-weight: 600;">${q.completedTaskCount}</td>
-                        <td style="color: var(--accent-red); font-weight: 600;">${q.failedTaskCount}</td>
-                        <td style="display: flex; gap: 6px;">
-                            ${isPaused 
-                                ? `<button onclick="resumeQueue('${q.queueId}')" class="btn-sm btn-success">Resume</button>` 
-                                : `<button onclick="pauseQueue('${q.queueId}')" class="btn-sm btn-amber">Pause</button>`
-                            }
-                            <button onclick="purgeQueue('${q.queueId}')" class="btn-sm btn-secondary">Purge</button>
-                            ${q.queueId !== 'default' ? `<button onclick="deleteQueue('${q.queueId}')" class="btn-sm btn-danger">Delete</button>` : ''}
-                        </td>
-                    </tr>
-                `;
-            }).join('');
         }
 
         function showTableError(bodyId, message) {
@@ -516,31 +457,6 @@
                     <td><button onclick="retryDlq('${e.id}')" class="btn-sm btn-amber">Retry</button></td>
                 </tr>
             `).join('');
-        }
-
-        // ==========================================
-        // Queue Actions
-        // ==========================================
-        async function pauseQueue(queueId) {
-            await fetch(`/api/queues/${queueId}/pause`, { method: 'POST' });
-            setTimeout(refreshData, 200);
-        }
-
-        async function resumeQueue(queueId) {
-            await fetch(`/api/queues/${queueId}/resume`, { method: 'POST' });
-            setTimeout(refreshData, 200);
-        }
-
-        async function purgeQueue(queueId) {
-            if (!confirm(`Purge all pending tasks from queue '${queueId}'?`)) return;
-            await fetch(`/api/queues/${queueId}/purge`, { method: 'POST' });
-            setTimeout(refreshData, 200);
-        }
-
-        async function deleteQueue(queueId) {
-            if (!confirm(`Delete queue '${queueId}' and all its tasks?`)) return;
-            await fetch(`/api/queues/${queueId}`, { method: 'DELETE' });
-            setTimeout(refreshData, 200);
         }
 
         // ==========================================

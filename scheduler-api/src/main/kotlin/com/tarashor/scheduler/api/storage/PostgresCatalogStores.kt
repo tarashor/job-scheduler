@@ -1,6 +1,5 @@
 package com.tarashor.scheduler.api.storage
 
-import com.tarashor.scheduler.api.model.QueueSpec
 import com.tarashor.scheduler.api.model.TaskSpec
 import com.tarashor.scheduler.core.model.TaskExecution
 import com.tarashor.scheduler.core.model.TaskStatus
@@ -12,16 +11,6 @@ import java.sql.ResultSet
 import javax.sql.DataSource
 
 internal fun initializeCatalogSchema(dataSource: DataSource) = initializePostgresSchema(dataSource) { stmt ->
-    stmt.execute(
-        """
-        CREATE TABLE IF NOT EXISTS queues (
-            queue_id VARCHAR(255) PRIMARY KEY,
-            state VARCHAR(50) NOT NULL,
-            json_data TEXT NOT NULL,
-            created_at BIGINT NOT NULL
-        )
-        """.trimIndent()
-    )
     stmt.execute(
         """
         CREATE TABLE IF NOT EXISTS cloud_tasks (
@@ -38,69 +27,6 @@ internal fun initializeCatalogSchema(dataSource: DataSource) = initializePostgre
     stmt.execute(
         "CREATE TABLE IF NOT EXISTS cloud_task_series (series_id VARCHAR(64) PRIMARY KEY, json_data TEXT NOT NULL)"
     )
-}
-
-class PostgresQueueStore(
-    val dataSource: DataSource
-) : QueueStore {
-    private val json = Json { ignoreUnknownKeys = true }
-    private fun getConnection(): Connection = dataSource.connection
-
-    override fun saveQueue(queue: QueueSpec) {
-        val payload = json.encodeToString(queue)
-        getConnection().use { conn ->
-            conn.prepareStatement(
-                """
-                INSERT INTO queues (queue_id, state, json_data, created_at)
-                VALUES (?, ?, ?, ?)
-                ON CONFLICT (queue_id) DO UPDATE SET
-                    state = excluded.state,
-                    json_data = excluded.json_data
-                """.trimIndent()
-            ).use { stmt ->
-                stmt.setString(1, queue.queueId)
-                stmt.setString(2, queue.state.name)
-                stmt.setString(3, payload)
-                stmt.setLong(4, queue.createdAtEpochMs)
-                stmt.executeUpdate()
-            }
-        }
-    }
-
-    override fun getQueue(queueId: String): QueueSpec? {
-        getConnection().use { conn ->
-            conn.prepareStatement("SELECT json_data FROM queues WHERE queue_id = ?").use { stmt ->
-                stmt.setString(1, queueId)
-                val rs = stmt.executeQuery()
-                if (rs.next()) {
-                    return json.decodeFromString<QueueSpec>(rs.getString("json_data"))
-                }
-            }
-        }
-        return null
-    }
-
-    override fun listQueues(): List<QueueSpec> {
-        val list = mutableListOf<QueueSpec>()
-        getConnection().use { conn ->
-            conn.prepareStatement("SELECT json_data FROM queues ORDER BY queue_id ASC").use { stmt ->
-                val rs = stmt.executeQuery()
-                while (rs.next()) {
-                    list.add(json.decodeFromString<QueueSpec>(rs.getString("json_data")))
-                }
-            }
-        }
-        return list
-    }
-
-    override fun deleteQueue(queueId: String): Boolean {
-        getConnection().use { conn ->
-            conn.prepareStatement("DELETE FROM queues WHERE queue_id = ?").use { stmt ->
-                stmt.setString(1, queueId)
-                return stmt.executeUpdate() > 0
-            }
-        }
-    }
 }
 
 class PostgresTaskStore(
@@ -211,22 +137,6 @@ class PostgresTaskStore(
             conn.prepareStatement("DELETE FROM cloud_tasks WHERE task_id = ?").use { stmt ->
                 stmt.setString(1, taskId)
                 return stmt.executeUpdate() > 0
-            }
-        }
-    }
-
-    override fun purgeQueue(queueId: String): Int {
-        getConnection().use { conn ->
-            conn.prepareStatement(
-                """
-                DELETE FROM cloud_tasks WHERE task_id IN (
-                    SELECT task.task_id $taskWithExecution
-                    WHERE task.queue_id = ? AND COALESCE(execution.status, task.status) IN ('QUEUED', 'SCHEDULED', 'RETRYING')
-                )
-                """.trimIndent()
-            ).use { stmt ->
-                stmt.setString(1, queueId)
-                return stmt.executeUpdate()
             }
         }
     }

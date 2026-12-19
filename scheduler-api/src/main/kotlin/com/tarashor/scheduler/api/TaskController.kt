@@ -11,8 +11,6 @@ import org.springframework.http.HttpStatus
 import org.springframework.http.ResponseEntity
 import org.springframework.web.bind.annotation.*
 
-private const val DEFAULT_TASK_QUEUE = "default"
-
 @RestController
 @RequestMapping("/api/tasks")
 class TaskController(
@@ -24,7 +22,7 @@ class TaskController(
     @PostMapping
     fun createTask(@RequestBody task: TaskSpec): ResponseEntity<TaskSpec> = runBlocking {
         try {
-            val created = taskService.createTask(DEFAULT_TASK_QUEUE, task)
+            val created = taskService.createTask(task)
             ResponseEntity.status(HttpStatus.CREATED).body(created)
         } catch (e: Exception) {
             logger.error("Error creating task", e)
@@ -35,7 +33,7 @@ class TaskController(
     @PostMapping("/series")
     fun createTaskSeries(@RequestBody request: TaskSeriesRequest): ResponseEntity<Any> = runBlocking {
         try {
-            ResponseEntity.status(HttpStatus.CREATED).body(taskSeriesService.scheduleSeries(DEFAULT_TASK_QUEUE, request))
+            ResponseEntity.status(HttpStatus.CREATED).body(taskSeriesService.scheduleSeries(request))
         } catch (e: IllegalArgumentException) {
             ResponseEntity.badRequest().body(mapOf("error" to (e.message ?: "Invalid repeat schedule")))
         }

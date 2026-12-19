@@ -1,5 +1,7 @@
 package com.tarashor.scheduler.api.service
 
+import com.tarashor.scheduler.api.model.DEFAULT_TASK_MAX_ATTEMPTS
+import com.tarashor.scheduler.api.model.DEFAULT_TASK_QUEUE
 import com.tarashor.scheduler.api.model.TaskSpec
 import com.tarashor.scheduler.api.storage.TaskStore
 import com.tarashor.scheduler.core.model.OutboxEvent
@@ -11,7 +13,6 @@ import org.slf4j.LoggerFactory
 import java.util.UUID
 
 class TaskService(
-    private val queueService: QueueService,
     private val taskStore: TaskStore,
     private val runHistoryStore: RunHistoryStore,
     private val outboxStore: OutboxStore,
@@ -19,9 +20,7 @@ class TaskService(
 ) {
     private val logger = LoggerFactory.getLogger(TaskService::class.java)
 
-    suspend fun createTask(queueId: String, task: TaskSpec): TaskSpec {
-        val queue = queueService.getOrCreateQueue(queueId)
-
+    suspend fun createTask(task: TaskSpec): TaskSpec {
         val taskId = if (task.taskId.isBlank()) UUID.randomUUID().toString() else task.taskId
 
         // Deduplication check: named tasks prevent duplicate execution
@@ -33,11 +32,11 @@ class TaskService(
 
         val now = System.currentTimeMillis()
         val scheduleTime = if (task.scheduleTimeEpochMs <= 0) now else task.scheduleTimeEpochMs
-        val configuredMaxAttempts = if (task.maxAttempts > 0) task.maxAttempts else queue.retryConfig.maxAttempts
+        val configuredMaxAttempts = if (task.maxAttempts > 0) task.maxAttempts else DEFAULT_TASK_MAX_ATTEMPTS
 
         val normalizedTask = task.copy(
             taskId = taskId,
-            queueId = queueId,
+            queueId = DEFAULT_TASK_QUEUE,
             scheduleTimeEpochMs = scheduleTime,
             scheduledAtEpochMs = scheduleTime,
             status = TaskStatus.QUEUED,
@@ -61,7 +60,7 @@ class TaskService(
         taskQueue.enqueue(execution)
         outboxStore.markOutboxDispatched(outboxEvent.eventId)
 
-        logger.info("Created Cloud Task '$taskId' in queue '$queueId' (scheduled for $scheduleTime epoch ms, target=${task.target})")
+        logger.info("Created Cloud Task '$taskId' (scheduled for $scheduleTime epoch ms, target=${task.target})")
         return normalizedTask
     }
 

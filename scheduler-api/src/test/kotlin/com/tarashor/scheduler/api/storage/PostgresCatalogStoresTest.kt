@@ -17,7 +17,6 @@ class PostgresCatalogStoresTest {
     private lateinit var dataSource: SQLiteDataSource
     private lateinit var runStore: PostgresRunHistoryStore
     private lateinit var outboxStore: PostgresOutboxStore
-    private lateinit var queueStore: PostgresQueueStore
     private lateinit var taskStore: PostgresTaskStore
 
     @BeforeEach
@@ -27,7 +26,6 @@ class PostgresCatalogStoresTest {
         initializeCatalogSchema(dataSource)
         runStore = PostgresRunHistoryStore(dataSource)
         outboxStore = PostgresOutboxStore(dataSource)
-        queueStore = PostgresQueueStore(dataSource)
         taskStore = PostgresTaskStore(dataSource)
     }
 
@@ -52,17 +50,7 @@ class PostgresCatalogStoresTest {
     }
 
     @Test
-    fun `test Cloud Tasks queues and tasks persistence`() {
-        val queue = QueueSpec(
-            queueId = "orders-q",
-            rateLimits = RateLimits(maxDispatchesPerSecond = 25.0, maxConcurrentDispatches = 4)
-        )
-        queueStore.saveQueue(queue)
-
-        val retrievedQueue = queueStore.getQueue("orders-q")
-        assertNotNull(retrievedQueue)
-        assertEquals(25.0, retrievedQueue.rateLimits.maxDispatchesPerSecond)
-
+    fun `task catalog preserves named queue metadata and execution status`() {
         val task = TaskSpec(
             taskId = "order-task-1",
             queueId = "orders-q",
@@ -78,14 +66,10 @@ class PostgresCatalogStoresTest {
         val taskList = taskStore.listTasks("orders-q")
         assertEquals(1, taskList.size)
 
-        val purged = taskStore.purgeQueue("orders-q")
-        assertEquals(1, purged)
-        assertNull(taskStore.getTask("order-task-1"))
-
-        taskStore.saveTask(task)
         runStore.saveExecution(task.toTaskExecution().copy(status = TaskStatus.COMPLETED, output = "done"))
         assertEquals("done", taskStore.getTask(task.taskId)?.responseOutput)
         assertEquals(listOf(task.taskId), taskStore.listTasks("orders-q", TaskStatus.COMPLETED).map { it.taskId })
-        assertEquals(0, taskStore.purgeQueue("orders-q"))
+        assertTrue(taskStore.deleteTask(task.taskId))
+        assertNull(taskStore.getTask(task.taskId))
     }
 }
