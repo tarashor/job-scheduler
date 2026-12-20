@@ -63,3 +63,17 @@ docker compose -f ci/compose.portal.yml up -d --build
 Кнопка **Керувати завданнями** відкриває [HTTPS-дашборд](https://192.168.1.111:8443/). Caddy приймає запити з підмережі `192.168.1.0/24`, перевіряє логін і пароль та передає запити до API job-scheduler на loopback-адресі Momo. Запити на зміну завдань приймаються з адреси HTTPS-дашборда.
 
 Сервіс `com.momo.scheduler-control` запускається під `TarasRemote` через launchd. Конфігурація, серверний ключ і хеш пароля зберігаються в `~/.momo-control` на Momo. На комп’ютері, з якого відкриватимете дашборд, додайте його TLS-сертифікат до Keychain Access з довірою SSL для `192.168.1.111`. Для іншої IP-адреси знадобиться сертифікат із новою адресою.
+
+## Автозапуск після перезавантаження Momo
+
+Після перезавантаження розблокуйте FileVault і увійдіть у macOS під `TarasRemote`. У його графічному сеансі launchd запускає Docker Desktop, Jenkins-агента та HTTPS-вхід. Docker відновлює Jenkins, портал і контейнери job-scheduler за політикою `unless-stopped`. Якщо контейнер зупинено вручну, запустіть його через Compose.
+
+Для встановлення автозапуску Docker на чистому обліковому записі виконайте в терміналі Momo під `TarasRemote`:
+
+```bash
+mkdir -p "$HOME/Library/LaunchAgents"
+install -m 644 ci/com.momo.docker-desktop.plist "$HOME/Library/LaunchAgents/com.momo.docker-desktop.plist"
+launchctl bootstrap "gui/$(id -u)" "$HOME/Library/LaunchAgents/com.momo.docker-desktop.plist"
+```
+
+Коли контейнери відновляться, відкрийте [портал Momo](http://192.168.1.111:8888/) або [HTTPS-дашборд керування](https://192.168.1.111:8443/) з основного Mac.

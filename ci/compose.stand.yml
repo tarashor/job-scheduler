@@ -1,27 +1,34 @@
 services:
   redis:
+    restart: unless-stopped
     container_name: !reset null
     ports: !reset []
   postgres:
+    restart: unless-stopped
     container_name: !reset null
     ports: !reset []
   scheduler-api-proxy:
+    restart: unless-stopped
     ports: !override
       - "127.0.0.1:8080:8080"
   scheduler-api:
+    restart: unless-stopped
     image: job-scheduler-stand-api:${DEPLOY_TAG:-dev}
     build:
       args:
         RUN_TESTS: "true"
   scheduler-coordinator:
+    restart: unless-stopped
     image: job-scheduler-stand-coordinator:${DEPLOY_TAG:-dev}
     build:
       args:
         RUN_TESTS: "true"
   scheduler-worker-1:
+    restart: unless-stopped
     image: job-scheduler-stand-worker:${DEPLOY_TAG:-dev}
     build:
       args:
         RUN_TESTS: "true"
   scheduler-worker-2:
+    restart: unless-stopped
     container_name: !reset null
