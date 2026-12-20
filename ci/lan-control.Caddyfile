@@ -1,0 +1,31 @@
+{
+	admin off
+	auto_https disable_redirects
+}
+
+https://192.168.1.111:8443 {
+	bind 192.168.1.111
+	tls server.crt server.key
+
+	route {
+		@outsideLan not remote_ip 192.168.1.0/24
+		respond @outsideLan 403
+
+		basic_auth {
+			import users.caddy
+		}
+
+		@crossOrigin {
+			method POST PUT PATCH DELETE
+			not header Origin https://192.168.1.111:8443
+		}
+		respond @crossOrigin 403
+
+		@dashboard path / /ui /api/health /api/workers /api/tasks /api/tasks/* /api/dlq /api/dlq/*
+		header Cache-Control "no-store"
+		reverse_proxy @dashboard 127.0.0.1:8080 {
+			header_up -Authorization
+		}
+		respond 404
+	}
+}

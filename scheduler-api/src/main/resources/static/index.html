@@ -426,19 +426,22 @@
                 tbody.innerHTML = '<tr><td colspan="6" style="text-align:center; color: var(--text-secondary);">No registered workers</td></tr>';
                 return;
             }
-            tbody.innerHTML = workers.map(w => {
+            tbody.replaceChildren();
+            for (const w of workers) {
                 const elapsed = Math.round((Date.now() - w.lastHeartbeatEpochMs) / 1000);
-                return `
-                    <tr>
-                        <td><strong>${w.workerId}</strong></td>
-                        <td><span class="status-badge status-${w.status}">${w.status}</span></td>
-                        <td>${w.capacity}</td>
-                        <td>${w.currentLoad}</td>
-                        <td>${Array.from(w.activeTaskIds || []).join(', ') || '-'}</td>
-                        <td>${elapsed}s ago</td>
-                    </tr>
-                `;
-            }).join('');
+                const row = tbody.insertRow();
+                const id = document.createElement('strong');
+                id.textContent = w.workerId;
+                row.insertCell().append(id);
+                const status = document.createElement('span');
+                status.className = `status-badge status-${w.status}`;
+                status.textContent = w.status;
+                row.insertCell().append(status);
+                row.insertCell().textContent = w.capacity;
+                row.insertCell().textContent = w.currentLoad;
+                row.insertCell().textContent = Array.from(w.activeTaskIds || []).join(', ') || '-';
+                row.insertCell().textContent = `${elapsed}s ago`;
+            }
         }
 
         function renderDlq(entries) {
@@ -447,16 +450,26 @@
                 tbody.innerHTML = '<tr><td colspan="6" style="text-align:center; color: var(--text-secondary);">DLQ is empty - all healthy!</td></tr>';
                 return;
             }
-            tbody.innerHTML = entries.map(e => `
-                <tr>
-                    <td><code>${e.id.substring(0, 8)}...</code></td>
-                    <td><strong>${e.execution.executionId}</strong></td>
-                    <td>${e.execution.attempt}</td>
-                    <td style="color: var(--accent-red);">${e.reason}</td>
-                    <td>${new Date(e.failedAtEpochMs).toLocaleTimeString()}</td>
-                    <td><button onclick="retryDlq('${e.id}')" class="btn-sm btn-amber">Retry</button></td>
-                </tr>
-            `).join('');
+            tbody.replaceChildren();
+            for (const e of entries) {
+                const row = tbody.insertRow();
+                const id = document.createElement('code');
+                id.textContent = `${e.id.substring(0, 8)}...`;
+                row.insertCell().append(id);
+                const executionId = document.createElement('strong');
+                executionId.textContent = e.execution.executionId;
+                row.insertCell().append(executionId);
+                row.insertCell().textContent = e.execution.attempt;
+                const reason = row.insertCell();
+                reason.style.color = 'var(--accent-red)';
+                reason.textContent = e.reason;
+                row.insertCell().textContent = new Date(e.failedAtEpochMs).toLocaleTimeString();
+                const retry = document.createElement('button');
+                retry.className = 'btn-sm btn-amber';
+                retry.textContent = 'Retry';
+                retry.addEventListener('click', () => retryDlq(e.id));
+                row.insertCell().append(retry);
+            }
         }
 
         // ==========================================
@@ -581,7 +594,7 @@
         }
 
         async function retryDlq(dlqId) {
-            await fetch('/api/dlq/' + dlqId + '/retry', { method: 'POST' });
+            await fetch('/api/dlq/' + encodeURIComponent(dlqId) + '/retry', { method: 'POST' });
             setTimeout(refreshData, 300);
         }
 

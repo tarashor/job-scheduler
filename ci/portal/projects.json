@@ -4,7 +4,8 @@
     "name": "job-scheduler",
     "health": "http://scheduler-api-proxy:8080/api/health",
     "workers": "http://scheduler-api-proxy:8080/api/workers",
-    "dashboard": "http://127.0.0.1:18080/",
+    "dashboard": "/job-scheduler/",
+    "manage": "https://192.168.1.111:8443/",
     "builds": "http://127.0.0.1:8787/job/job-scheduler/"
   }
 ]

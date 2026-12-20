@@ -1,0 +1,102 @@
+<!doctype html>
+<html lang="uk">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>job-scheduler · Momo</title>
+  <style>
+    :root { font: 16px/1.5 system-ui, sans-serif; color: #172436; background: #f2f5fa; color-scheme: light; }
+    main { max-width: 880px; margin: 0 auto; padding: 48px 24px; }
+    a { color: #2655a9; }
+    h1 { margin: 8px 0 0; font-size: clamp(2rem, 6vw, 2.75rem); letter-spacing: -.045em; }
+    h2 { margin: 0 0 8px; font-size: 1.15rem; }
+    .access { margin: 0 0 16px; }
+    .summary, section { margin: 16px 0; padding: 16px; border: 1px solid #dce3ed; border-radius: 12px; background: white; }
+    .summary { display: flex; flex-wrap: wrap; gap: 12px 24px; }
+    .summary p { margin: 0; }
+    .table { overflow-x: auto; }
+    table { width: 100%; border-collapse: collapse; text-align: left; }
+    th, td { padding: 8px; border-bottom: 1px solid #ecf0f5; }
+    td:first-child { overflow-wrap: anywhere; }
+    td:last-child, th { white-space: nowrap; }
+    #notice { color: #8a2634; }
+    @media (max-width: 500px) { main { padding: 24px 12px; } }
+  </style>
+</head>
+<body>
+  <main>
+    <a href="/">← Проєкти на Momo</a>
+    <h1>job-scheduler</h1>
+    <div class="access">Режим перегляду · <a href="https://192.168.1.111:8443/">Керувати завданнями</a></div>
+    <p id="notice" role="status">Завантажуємо стан планувальника…</p>
+    <div id="overview" hidden>
+      <div class="summary">
+        <p>У черзі <strong id="queue"></strong></p>
+        <p>У черзі невдалих завдань <strong id="dlq"></strong></p>
+      </div>
+      <section>
+        <h2>Воркери</h2>
+        <div class="table">
+          <table>
+            <thead><tr><th scope="col">ID воркера</th><th scope="col">Стан</th><th scope="col">Зайняті слоти</th></tr></thead>
+            <tbody id="workers"></tbody>
+          </table>
+        </div>
+      </section>
+      <section>
+        <h2>Останні завдання</h2>
+        <div class="table">
+          <table>
+            <thead><tr><th scope="col">ID завдання</th><th scope="col">Стан</th><th scope="col">Пріоритет</th><th scope="col">Заплановано</th></tr></thead>
+            <tbody id="tasks"></tbody>
+          </table>
+        </div>
+      </section>
+    </div>
+  </main>
+  <script>
+    const notice = document.getElementById('notice');
+    const overview = document.getElementById('overview');
+    const dateFormat = new Intl.DateTimeFormat('uk-UA', {dateStyle: 'short', timeStyle: 'short'});
+
+    function renderRows(id, rows, columns, emptyMessage) {
+      const body = document.getElementById(id);
+      body.replaceChildren();
+      if (!rows.length) {
+        const cell = body.insertRow().insertCell();
+        cell.colSpan = columns;
+        cell.textContent = emptyMessage;
+        return;
+      }
+      for (const values of rows) {
+        const row = body.insertRow();
+        for (const value of values) row.insertCell().textContent = value;
+      }
+    }
+
+    async function refresh() {
+      try {
+        const response = await fetch('/job-scheduler/api/overview', {signal: AbortSignal.timeout(8000)});
+        if (!response.ok) throw new Error('Overview unavailable');
+        const {health, workers, tasks} = await response.json();
+        document.getElementById('queue').textContent = health.queueSize;
+        document.getElementById('dlq').textContent = health.dlqSize;
+        renderRows('workers', workers.map(worker =>
+          [worker.id, worker.status, `${worker.load} / ${worker.capacity}`]), 3, 'Немає зареєстрованих воркерів');
+        renderRows('tasks', tasks.map(task =>
+          [task.id, task.status, task.priority, task.scheduledAt == null ? '—' : dateFormat.format(task.scheduledAt)]),
+          4, 'Завдань ще немає');
+        notice.hidden = true;
+        overview.hidden = false;
+      } catch {
+        notice.textContent = 'Не вдалося завантажити стан job-scheduler. Повторимо перевірку за 10 секунд.';
+        notice.hidden = false;
+      } finally {
+        setTimeout(refresh, 10000);
+      }
+    }
+
+    refresh();
+  </script>
+</body>
+</html>

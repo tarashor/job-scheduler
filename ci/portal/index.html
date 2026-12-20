@@ -42,7 +42,9 @@
       text-decoration: none;
     }
     .dashboard:hover { background: #193b78; }
+    .manage { display: inline-block; margin: 8px 0 0 12px; color: #2655a9; }
     .notice { margin: 14px 0; color: #5b2631; }
+    .access-note { margin: 16px 0 0; color: #46556c; font-size: .9rem; }
     @media (max-width: 520px) {
       main { padding: 34px 16px; }
       article { padding: 18px; }
@@ -54,11 +56,14 @@
     <h1>Проєкти на Momo</h1>
     <div id="projects"></div>
     <p id="notice" class="notice" role="status">Перевіряємо стан проєктів…</p>
+    <p id="access-note" class="access-note" hidden>Сторінка збірки Jenkins відкривається через SSH-тунель.</p>
     <noscript>Увімкни JavaScript, щоб бачити стан проєктів.</noscript>
   </main>
   <script>
     const container = document.getElementById('projects');
     const notice = document.getElementById('notice');
+    const tunnelHosts = ['127.0.0.1', 'localhost', '[::1]'];
+    document.getElementById('access-note').hidden = tunnelHosts.includes(location.hostname);
     const statusLabels = {
       running: 'Працює',
       offline: 'Недоступний',
@@ -100,6 +105,12 @@
       dashboard.className = 'dashboard';
       dashboard.href = project.dashboard;
       card.append(heading, details, dashboard);
+      if (project.manage) {
+        const manage = element('a', 'Керувати завданнями');
+        manage.className = 'manage';
+        manage.href = project.manage;
+        card.append(manage);
+      }
       return card;
     }
 

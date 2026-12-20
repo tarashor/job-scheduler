@@ -9,6 +9,7 @@ services:
     cap_drop: [ALL]
     ports:
       - "127.0.0.1:8888:8080"
+      - "${PORTAL_LAN_IP:-192.168.1.111}:8888:8080"
     volumes:
       - type: bind
         source: ${HOME}/.momo-portal/deployments
