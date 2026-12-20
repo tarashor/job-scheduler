@@ -24,7 +24,7 @@ ssh -N -o ExitOnForwardFailure=yes \
 
 - Відкрийте [Jenkins](http://127.0.0.1:8787/), увійдіть за початковим кодом і створіть адміністратора. Для цього пайплайна потрібні плагіни Git і Pipeline.
 - У **Manage Jenkins → Nodes** задайте вбудованому вузлу 0 виконавців і створіть постійний вузол з назвою та міткою `macbook` і одним виконавцем. Виберіть **Launch agent by connecting it to the controller**. На MacBook під користувачем Docker Desktop запустіть команду з картки вузла з Java 21 і параметром `-webSocket`. Команда повинна використовувати адресу контролера `http://127.0.0.1:8787/`. Перевірте, що `docker compose version` і `docker info` працюють під цим користувачем.
-- Створіть **Pipeline** `job-scheduler`, виберіть **Pipeline script from SCM → Git**, вкажіть репозиторій, гілку `main` і шлях `Jenkinsfile`. Для приватного репозиторію додайте окремий ключ лише для читання та виберіть його в **Credentials**. Після першого ручного запуску Jenkins перевірятиме зміни в Git приблизно кожні п’ять хвилин.
+- Створіть **Pipeline** `job-scheduler` і виберіть **Pipeline script from SCM → Git**. Вкажіть `https://github.com/tarashor/job-scheduler.git`, гілку для деплою та шлях `Jenkinsfile`. Для перевірки на Momo використовується гілка `*/codex/jenkins-momo`. Після першого ручного запуску Jenkins опитуватиме GitHub кожні п’ять хвилин. У журналі автоматичної збірки з’явиться **Started by an SCM change**, а JAR-файли будуть доступні в **Artifacts**.
 
 ## Деплой і тест навантаження
 
