@@ -1,0 +1,10 @@
+[
+  {
+    "id": "job-scheduler",
+    "name": "job-scheduler",
+    "health": "http://scheduler-api-proxy:8080/api/health",
+    "workers": "http://scheduler-api-proxy:8080/api/workers",
+    "dashboard": "http://127.0.0.1:18080/",
+    "builds": "http://127.0.0.1:8787/job/job-scheduler/"
+  }
+]

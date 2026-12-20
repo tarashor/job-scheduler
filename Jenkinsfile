@@ -47,6 +47,15 @@ pipeline {
                         scheduler-api-proxy scheduler-coordinator scheduler-worker-1
                     curl -fsS --max-time 5 --retry 20 --retry-delay 2 --retry-all-errors \
                         http://127.0.0.1:8080/api/health
+                    umask 022
+                    deployment_dir="$HOME/.momo-portal/deployments"
+                    mkdir -p "$deployment_dir"
+                    receipt=$(mktemp "$deployment_dir/job-scheduler.XXXXXXXX")
+                    trap 'test ! -e "$receipt" || unlink "$receipt"' EXIT
+                    printf '{"build":%s,"revision":"%s","deployedAt":"%s"}\\n' \
+                        "$BUILD_NUMBER" "$(git rev-parse HEAD)" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >"$receipt"
+                    chmod 644 "$receipt"
+                    mv "$receipt" "$deployment_dir/job-scheduler.json"
                 '''
             }
         }

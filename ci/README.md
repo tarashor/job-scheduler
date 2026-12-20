@@ -19,6 +19,7 @@ docker compose -f ci/compose.jenkins.yml exec jenkins cat /var/jenkins_home/secr
 ssh -N -o ExitOnForwardFailure=yes \
   -L 127.0.0.1:8787:127.0.0.1:8787 \
   -L 127.0.0.1:18080:127.0.0.1:8080 \
+  -L 127.0.0.1:8888:127.0.0.1:8888 \
   TarasRemote@192.168.1.111
 ```
 
@@ -42,3 +43,15 @@ K6_WEB_DASHBOARD_EXPORT="/tmp/job-scheduler-k6-$(date +%Y%m%d-%H%M%S).html" \
 k6 надсилає завдання через `http://127.0.0.1:18080` протягом 30 секунд. Для інших прогонів виберіть 2 або 4 завдання/с. Термінал покаже p95 відповіді API та пропущені ітерації, а HTML-звіт збережеться в `/tmp` основного Mac.
 
 Для наступного проєкту створіть окремий Pipeline у тому самому Jenkins. Власні назви Compose-проєктів і порти дозволять розгортати застосунки незалежно.
+
+## Портал проєктів
+
+Коли стенд job-scheduler запущений, виконайте на Momo під `TarasRemote`:
+
+```bash
+mkdir -p "$HOME/.momo-portal/deployments"
+chmod 755 "$HOME/.momo-portal/deployments"
+docker compose -f ci/compose.portal.yml up -d --build
+```
+
+[Портал Momo](http://127.0.0.1:8888/) доступний через той самий SSH-тунель. Він перевіряє API та стан воркерів кожні десять секунд. Jenkins записує час і номер деплою після успішної перевірки API. До першого такого деплою портал показує стан застосунку, а поле дати лишається без запису.

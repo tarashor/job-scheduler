@@ -1,0 +1,25 @@
+name: momo-portal
+
+services:
+  portal:
+    build:
+      context: ./portal
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    ports:
+      - "127.0.0.1:8888:8080"
+    volumes:
+      - type: bind
+        source: ${HOME}/.momo-portal/deployments
+        target: /deployments
+        read_only: true
+        bind:
+          create_host_path: false
+    networks:
+      - scheduler
+
+networks:
+  scheduler:
+    external: true
+    name: job-scheduler-stand_default
