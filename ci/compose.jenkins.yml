@@ -1,0 +1,15 @@
+name: home-ci
+
+services:
+  jenkins:
+    image: jenkins/jenkins:lts-jdk21
+    restart: unless-stopped
+    environment:
+      JAVA_OPTS: "-Xmx512m"
+    ports:
+      - "127.0.0.1:8787:8080"
+    volumes:
+      - jenkins-home:/var/jenkins_home
+
+volumes:
+  jenkins-home:

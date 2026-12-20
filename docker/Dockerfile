@@ -2,7 +2,10 @@
 FROM eclipse-temurin:21-jdk-alpine AS builder
 WORKDIR /app
 COPY . .
-RUN ./gradlew bootJar --no-daemon
+ARG RUN_TESTS=false
+RUN --mount=type=cache,target=/root/.gradle,sharing=locked \
+    if [ "$RUN_TESTS" = true ]; then set -- test; else set --; fi; \
+    ./gradlew "$@" bootJar --no-daemon --max-workers=2
 
 # -----------------------------------------------
 # Target: API Gateway Microservice

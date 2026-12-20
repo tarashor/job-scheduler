@@ -1,0 +1,27 @@
+services:
+  redis:
+    container_name: !reset null
+    ports: !reset []
+  postgres:
+    container_name: !reset null
+    ports: !reset []
+  scheduler-api-proxy:
+    ports: !override
+      - "127.0.0.1:8080:8080"
+  scheduler-api:
+    image: job-scheduler-stand-api:${DEPLOY_TAG:-dev}
+    build:
+      args:
+        RUN_TESTS: "true"
+  scheduler-coordinator:
+    image: job-scheduler-stand-coordinator:${DEPLOY_TAG:-dev}
+    build:
+      args:
+        RUN_TESTS: "true"
+  scheduler-worker-1:
+    image: job-scheduler-stand-worker:${DEPLOY_TAG:-dev}
+    build:
+      args:
+        RUN_TESTS: "true"
+  scheduler-worker-2:
+    container_name: !reset null

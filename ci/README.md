@@ -1,0 +1,44 @@
+# CI/CD на MacBook
+
+Jenkins зберігає історію збірок і JAR-файли у томі Docker. Агент на MacBook виконує збірку та розгортає Compose-проєкт `job-scheduler-stand` в установленому Docker Desktop. Генератор навантаження k6 і його звіти залишаються на основному Mac.
+
+## Запуск порталу
+
+На MacBook, у корені копії цього репозиторію, запустіть Jenkins. Для Compose-конфігурації стенда потрібен Docker Compose 2.24.4 або новіший.
+
+```bash
+export PATH="/usr/local/bin:$PATH"
+export DOCKER_HOST="unix://$HOME/.docker/run/docker.sock"
+docker compose -f ci/compose.jenkins.yml up -d
+docker compose -f ci/compose.jenkins.yml exec jenkins cat /var/jenkins_home/secrets/initialAdminPassword
+```
+
+На основному комп’ютері відкрийте тунель до обох сервісів.
+
+```bash
+ssh -N -o ExitOnForwardFailure=yes \
+  -L 127.0.0.1:8787:127.0.0.1:8787 \
+  -L 127.0.0.1:18080:127.0.0.1:8080 \
+  TarasRemote@192.168.1.111
+```
+
+- Відкрийте [Jenkins](http://127.0.0.1:8787/), увійдіть за початковим кодом і створіть адміністратора. Для цього пайплайна потрібні плагіни Git і Pipeline.
+- У **Manage Jenkins → Nodes** задайте вбудованому вузлу 0 виконавців і створіть постійний вузол з назвою та міткою `macbook` і одним виконавцем. Виберіть **Launch agent by connecting it to the controller**. На MacBook під користувачем Docker Desktop запустіть команду з картки вузла з Java 21 і параметром `-webSocket`. Команда повинна використовувати адресу контролера `http://127.0.0.1:8787/`. Перевірте, що `docker compose version` і `docker info` працюють під цим користувачем.
+- Створіть **Pipeline** `job-scheduler`, виберіть **Pipeline script from SCM → Git**, вкажіть репозиторій, гілку `main` і шлях `Jenkinsfile`. Для приватного репозиторію додайте окремий ключ лише для читання та виберіть його в **Credentials**. Після першого ручного запуску Jenkins перевірятиме зміни в Git приблизно кожні п’ять хвилин.
+
+## Деплой і тест навантаження
+
+Пайплайн Jenkins запускає Gradle-тести, збирає образи, архівує JAR-файли з цих образів і запускає на Momo один API, один координатор і один воркер із чотирма слотами. [Дашборд job-scheduler](http://127.0.0.1:18080/)
+
+Після деплою відкрийте SSH-тунель і дочекайтеся порожньої черги. Виконайте цю команду на основному Mac з установленим k6, у корені локальної копії репозиторію.
+
+```bash
+TASKS_PER_SECOND=6 \
+K6_WEB_DASHBOARD=true K6_WEB_DASHBOARD_PORT=-1 K6_WEB_DASHBOARD_PERIOD=2s \
+K6_WEB_DASHBOARD_EXPORT="/tmp/job-scheduler-k6-$(date +%Y%m%d-%H%M%S).html" \
+  k6 run ci/scheduler-load.js
+```
+
+k6 надсилає завдання через `http://127.0.0.1:18080` протягом 30 секунд. Для інших прогонів виберіть 2 або 4 завдання/с. Термінал покаже p95 відповіді API та пропущені ітерації, а HTML-звіт збережеться в `/tmp` основного Mac.
+
+Для наступного проєкту створіть окремий Pipeline у тому самому Jenkins. Власні назви Compose-проєктів і порти дозволять розгортати застосунки незалежно.

@@ -1,0 +1,7 @@
+.git
+.idea
+.gradle
+.kotlin
+**/build
+artifacts
+.DS_Store
