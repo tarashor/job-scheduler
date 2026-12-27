@@ -1,0 +1,45 @@
+name: Publish scheduler images
+
+on:
+  push:
+    branches:
+      - main
+      - codex/ghcr-momo
+
+permissions: {}
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+
+      - name: Test and build Linux images
+        env:
+          SOURCE_URL: ${{ github.server_url }}/${{ github.repository }}
+        run: |
+          image="ghcr.io/${GITHUB_REPOSITORY,,}"
+          for component in api coordinator worker; do
+            docker build --platform linux/amd64 --file docker/Dockerfile \
+              --target "$component" --build-arg RUN_TESTS=true \
+              --label "org.opencontainers.image.source=$SOURCE_URL" \
+              --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+              --tag "$image-$component:$GITHUB_SHA" .
+          done
+
+      - name: Publish commit-tagged images to GHCR
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          trap 'docker logout ghcr.io >/dev/null' EXIT
+          image="ghcr.io/${GITHUB_REPOSITORY,,}"
+          for component in api coordinator worker; do
+            docker push "$image-$component:$GITHUB_SHA"
+          done
