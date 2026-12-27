@@ -1,0 +1,47 @@
+name: job-scheduler-ghcr
+
+x-database-password: &database-password
+  POSTGRES_PASSWORD: ${SCHEDULER_DB_PASSWORD:?Set SCHEDULER_DB_PASSWORD in the deploy environment file}
+
+services:
+  redis:
+    container_name: !reset null
+    ports: !reset []
+    restart: unless-stopped
+
+  postgres:
+    container_name: !reset null
+    ports: !reset []
+    restart: unless-stopped
+    environment: *database-password
+
+  scheduler-api-proxy:
+    ports: !override
+      - "127.0.0.1:8080:8080"
+    restart: unless-stopped
+
+  scheduler-api:
+    image: ${SCHEDULER_IMAGE_PREFIX:-ghcr.io/tarashor/job-scheduler}-api:${SCHEDULER_IMAGE_TAG:?Set SCHEDULER_IMAGE_TAG to a published commit SHA}
+    build: !reset null
+    restart: unless-stopped
+    environment: *database-password
+
+  scheduler-coordinator:
+    image: ${SCHEDULER_IMAGE_PREFIX:-ghcr.io/tarashor/job-scheduler}-coordinator:${SCHEDULER_IMAGE_TAG:?Set SCHEDULER_IMAGE_TAG to a published commit SHA}
+    build: !reset null
+    restart: unless-stopped
+    environment: *database-password
+
+  scheduler-worker-1:
+    image: ${SCHEDULER_IMAGE_PREFIX:-ghcr.io/tarashor/job-scheduler}-worker:${SCHEDULER_IMAGE_TAG:?Set SCHEDULER_IMAGE_TAG to a published commit SHA}
+    build: !reset null
+    restart: unless-stopped
+    environment: *database-password
+
+  scheduler-worker-2:
+    image: ${SCHEDULER_IMAGE_PREFIX:-ghcr.io/tarashor/job-scheduler}-worker:${SCHEDULER_IMAGE_TAG:?Set SCHEDULER_IMAGE_TAG to a published commit SHA}
+    build: !reset null
+    container_name: !reset null
+    restart: unless-stopped
+    profiles: [extra-worker]
+    environment: *database-password
